@@ -1,0 +1,15 @@
+# Core audio & speaker verification (SpeechBrain ECAPA-TDNN)
+torch>=2.1.0
+speechbrain>=1.0.0
+numpy>=1.26.0
+scipy>=1.11.0
+soundfile>=0.12.1
+imageio-ffmpeg>=0.5.1
+
+# Optional zero-shot TTS backends (install the one(s) you plan to use):
+# 1. IndicF5 (recommended for Indian accents / Hindi; gated HF model - accept license & run `huggingface-cli login`)
+#    pip install git+https://github.com/ai4bharat/IndicF5.git transformers
+# 2. F5-TTS
+#    pip install f5-tts
+# 3. XTTS-v2 fallback (Hindi Devanagari via language="hi")
+#    pip install coqui-tts
