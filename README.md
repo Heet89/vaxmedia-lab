@@ -2,7 +2,21 @@
 
 Speaker verification and Indian-accent-friendly zero-shot voice cloning benchmark scripts.
 
-## Phase 0 — Google Colab Quick Runner (`ai4bharat/IndicF5` + ECAPA-TDNN)
+## Phase 0 Gate 2 — Black-Box Voice Shield Benchmark (`WavLM` -> `F5-TTS` + `ECAPA-TDNN`)
+
+1-line Google Colab runner (mounts `/content/drive/MyDrive/vaxmedia_data`, ensures `pystoi` in `/content/vax_env` without touching pinned packages, runs 2-stage T4-safe shield + equal-SNR control + F5-TTS cloning + ECAPA evaluation, and saves results & WhatsApp-ready WAVs to `/content/drive/MyDrive/vaxmedia_outputs/gate2`):
+
+```python
+from google.colab import drive; drive.mount("/content/drive"); get_ipython().system("(git -C /content/vaxmedia-lab pull || git clone https://github.com/Heet89/vaxmedia-lab.git /content/vaxmedia-lab) && cd /content/vaxmedia-lab && bash phase0/colab_setup.sh && /content/vax_env/bin/python phase0/gate2_shield_benchmark.py --input_dir /content/drive/MyDrive/vaxmedia_data --output_dir /content/drive/MyDrive/vaxmedia_outputs/gate2")
+```
+
+Optional tuning flags for `phase0/gate2_shield_benchmark.py`:
+- `--eps 0.015` (perturbation budget), `--steps 60`, `--lr 0.002`, `--nfe_step 32` (use `64` for HQ F5-TTS), `--dry_run` (CPU self-test).
+- Exports `<stem>_shielded.wav` and `<stem>_noise_ctrl.wav` (matched within `<= 0.1 dB` SNR) to `gate2_whatsapp_ready/` for Gate 3 live WhatsApp compression testing.
+
+---
+
+## Phase 0 Gate 1 — Google Colab Quick Runner (`ai4bharat/IndicF5` + ECAPA-TDNN)
 
 Store your Hugging Face token in Colab Secrets as `HF_TOKEN` (after accepting the gated license at `https://huggingface.co/ai4bharat/IndicF5`), place your `.ogg` / `.wav` clips in `/content/drive/MyDrive/vaxmedia_data`, and run this 5-line cell:
 

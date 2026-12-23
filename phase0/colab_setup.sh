@@ -9,6 +9,10 @@ FORCE_REBUILD="${1:-}"
 
 if [[ -x "${ENV_DIR}/bin/python" && "${FORCE_REBUILD}" != "--force" ]]; then
   if "${ENV_DIR}/bin/python" -c "import torch, transformers, f5_tts, speechbrain, soundfile, numpy" >/dev/null 2>&1; then
+    if ! "${ENV_DIR}/bin/python" -c "import pystoi" >/dev/null 2>&1; then
+      echo "[colab_setup] Installing lightweight metric package pystoi (--no-deps to preserve all pins)..."
+      uv pip install --python "${ENV_DIR}/bin/python" --no-deps "pystoi"
+    fi
     echo "[colab_setup] Existing environment at ${ENV_DIR} is ready (pass --force to rebuild)."
     exit 0
   fi
@@ -37,6 +41,7 @@ uv pip install --python "${ENV_DIR}/bin/python" \
   "huggingface_hub<1.0.0" \
   "soundfile" \
   "scipy" \
+  "pystoi" \
   "imageio-ffmpeg"
 
 # Remove torchcodec if pulled by f5-tts==1.2.0 so torchaudio uses soundfile cleanly on Colab FFmpeg 4.x
@@ -44,7 +49,7 @@ uv pip uninstall --python "${ENV_DIR}/bin/python" torchcodec >/dev/null 2>&1 || 
 
 echo "[colab_setup] Verifying installation..."
 MPLBACKEND=Agg "${ENV_DIR}/bin/python" -c "
-import numpy, torch, transformers, f5_tts, speechbrain, soundfile
+import numpy, torch, transformers, f5_tts, speechbrain, soundfile, pystoi
 print('  Python       :', '${ENV_DIR}/bin/python')
 print('  NumPy        :', numpy.__version__)
 print('  PyTorch      :', torch.__version__, '| CUDA:', torch.cuda.is_available())
