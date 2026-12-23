@@ -7,6 +7,13 @@ __pycache__/
 venv/
 env/
 
+# Credentials & secrets (never commit)
+kaggle.json
+.env
+.env.*
+*.pem
+*.key
+
 # Model caches & downloaded weights
 pretrained_models/
 .cache/
@@ -15,7 +22,13 @@ pretrained_models/
 *.pth
 *.safetensors
 
-# Local audio data & generated outputs
+# Local audio binaries & generated outputs (never commit)
+*.ogg
+*.wav
+*.mp3
+*.m4a
+*.opus
+*.flac
 data/*
 !data/.gitkeep
 outputs/*

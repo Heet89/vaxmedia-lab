@@ -95,3 +95,12 @@ os.environ["HF_TOKEN"] = userdata.get("HF_TOKEN")  # or replace with "hf_..."
 pip install -r requirements.txt
 python run_test.py --backend f5tts
 ```
+
+---
+
+## Pre-Push Hygiene Audit & Judge Evidence Pack
+
+```bash
+python phase0/check_repo_hygiene.py --strict
+python phase0/build_evidence_pack.py --phase0_dir /content/drive/MyDrive/vaxmedia_outputs --output_dir /content/drive/MyDrive/vaxmedia_outputs/evidence_pack
+```
