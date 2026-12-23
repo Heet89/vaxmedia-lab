@@ -1,8 +1,26 @@
 # vaxmedia-lab
 
-Speaker verification and Indian-accent-friendly zero-shot voice cloning benchmark script.
+Speaker verification and Indian-accent-friendly zero-shot voice cloning benchmark scripts.
 
-## What `run_test.py` does
+## Phase 0 — Google Colab Quick Runner (`ai4bharat/IndicF5` + ECAPA-TDNN)
+
+Store your Hugging Face token in Colab Secrets as `HF_TOKEN` (after accepting the gated license at `https://huggingface.co/ai4bharat/IndicF5`), place your `.ogg` / `.wav` clips in `/content/drive/MyDrive/vaxmedia_data`, and run this 5-line cell:
+
+```python
+from google.colab import drive, userdata; import os
+drive.mount("/content/drive")
+os.environ["HF_TOKEN"] = userdata.get("HF_TOKEN")  # or replace with "hf_..."
+!git -C /content/vaxmedia-lab pull || git clone https://github.com/Heet89/vaxmedia-lab.git /content/vaxmedia-lab
+!cd /content/vaxmedia-lab && bash phase0/colab_setup.sh && /content/vax_env/bin/python phase0/test_indic.py --input_dir /content/drive/MyDrive/vaxmedia_data --output_dir ./outputs
+```
+
+### Phase 0 files
+- `phase0/colab_setup.sh` — Single-command `uv` setup building `/content/vax_env` (Python 3.10, `numpy==1.26.4`, `f5-tts==1.2.0`, `speechbrain`, `transformers==4.49.0`, `soundfile`); skips reinstall automatically if `/content/vax_env` is already ready.
+- `phase0/test_indic.py` — Sets `os.environ["MPLBACKEND"] = "Agg"` before imports, loads `ai4bharat/IndicF5` with `low_cpu_mem_usage=False, device_map=None` + explicit `.to("cuda")`, reads `HF_TOKEN`, clones the Hindi benchmark sentence across every `.ogg`/`.wav` in `--input_dir`, and prints + saves the ECAPA-TDNN cosine similarity table (`indic_results.csv`) in `--output_dir`.
+
+---
+
+## Local / General Benchmark (`run_test.py`)
 
 1. **GPU Check** — Detects CUDA / MPS / CPU, prints PyTorch version and GPU specs (VRAM, device count).
 2. **ECAPA-TDNN Speaker Verification** — Auto-installs `speechbrain` if missing (unless `--no-install` is passed), loads `speechbrain/spkrec-ecapa-voxceleb` (using `LocalStrategy.COPY` for Windows compatibility), converts `.ogg`/Opus files in `./data/` to 16 kHz mono WAV via `ffmpeg`/`imageio-ffmpeg`, and computes cosine similarity for:
@@ -14,13 +32,13 @@ Speaker verification and Indian-accent-friendly zero-shot voice cloning benchmar
    - `coqui-tts` XTTS-v2 fallback (`language="hi"` with proper Devanagari Hindi)
 4. **Outputs** — Saves all cloned `.wav` files and `results.csv` (including cloned-vs-real ECAPA-TDNN cosine similarity) into `./outputs/`.
 
-## Data layout
+### Data layout
 
 Place reference audio clips in `./data/` using the `<speaker>_<label>.<ext>` naming convention (e.g., `jyot_real.ogg`, `raj_real.ogg`, `ap_real.ogg`).
 
 For best F5-TTS / IndicF5 cloning fidelity, optionally add a matching UTF-8 transcript file next to each clip (e.g., `data/jyot_real.txt`).
 
-## Usage
+### Usage
 
 ```bash
 pip install -r requirements.txt
@@ -37,5 +55,3 @@ python run_test.py --skip-cloning          # Run GPU check + ECAPA-TDNN similari
 python run_test.py --no-install            # Do not auto-install missing Python packages
 python run_test.py --accept-coqui-tos      # Set COQUI_TOS_AGREED=1 for XTTS-v2
 ```
-
-For IndicF5 on Hugging Face, run `huggingface-cli login` (or set `HF_TOKEN`) after accepting the model terms at `https://huggingface.co/ai4bharat/IndicF5`.
