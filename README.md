@@ -104,3 +104,15 @@ python run_test.py --backend f5tts
 python phase0/check_repo_hygiene.py --strict
 python phase0/build_evidence_pack.py --phase0_dir /content/drive/MyDrive/vaxmedia_outputs --output_dir /content/drive/MyDrive/vaxmedia_outputs/evidence_pack
 ```
+
+---
+
+## Social Shield v2 — Hybrid Real-Codec BPDA & Creator Video Remuxer (`phase0/social_shield_v2.py`)
+
+```python
+from google.colab import drive; drive.mount("/content/drive"); get_ipython().system("(git -C /content/vaxmedia-lab pull || git clone https://github.com/Heet89/vaxmedia-lab.git /content/vaxmedia-lab) && cd /content/vaxmedia-lab && bash phase0/colab_setup.sh && /content/vax_env/bin/python phase0/social_shield_v2.py --input_dir /content/drive/MyDrive/vaxmedia_data --profile all_social --eval_platforms --output_dir /content/drive/MyDrive/vaxmedia_outputs/social_v2")
+```
+
+```bash
+/content/vax_env/bin/python phase0/social_shield_v2.py --input /content/drive/MyDrive/vaxmedia_data/reel.mp4 --profile instagram --output_dir /content/drive/MyDrive/vaxmedia_outputs/social_v2
+```
