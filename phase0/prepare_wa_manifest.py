@@ -39,6 +39,7 @@ if str(_THIS_DIR) not in sys.path:
 import eval_utils as eu  # noqa: E402
 
 ALLOWED_VARIANTS = ("shielded", "noise_ctrl", "orig")
+WA_MEDIA_EXTENSIONS = eu.AUDIO_EXTENSIONS | {".mp4", ".mov"}
 
 
 def parse_args() -> argparse.Namespace:
@@ -49,7 +50,7 @@ def parse_args() -> argparse.Namespace:
         "--wa_dir",
         type=Path,
         required=True,
-        help="Directory containing WhatsApp-forwarded audio files (.ogg/.opus/.m4a/.wav).",
+        help="Directory containing WhatsApp-forwarded audio/video files (.ogg/.opus/.m4a/.wav/.mp4/.mov).",
     )
     parser.add_argument(
         "--speakers",
@@ -110,11 +111,11 @@ def scan_wa_directory(wa_dir: Path) -> List[Tuple[Path, Dict[str, Any], str]]:
 
     discovered: List[Tuple[float, Path]] = []
     for p in wa_dir.iterdir():
-        if p.is_file() and p.suffix.lower() in eu.AUDIO_EXTENSIONS:
+        if p.is_file() and p.suffix.lower() in WA_MEDIA_EXTENSIONS:
             discovered.append((p.stat().st_mtime, p))
 
     if not discovered:
-        raise RuntimeError(f"No audio files ({sorted(eu.AUDIO_EXTENSIONS)}) found in {wa_dir.resolve()}")
+        raise RuntimeError(f"No media files ({sorted(WA_MEDIA_EXTENSIONS)}) found in {wa_dir.resolve()}")
 
     discovered.sort(key=lambda pair: (pair[0], pair[1].name.lower()))
     records: List[Tuple[Path, Dict[str, Any], str]] = []

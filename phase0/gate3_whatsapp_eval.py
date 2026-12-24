@@ -41,6 +41,7 @@ if str(_THIS_DIR) not in sys.path:
 import eval_utils as eu  # noqa: E402
 
 VALID_VARIANTS = {"shielded", "noise_ctrl", "orig"}
+WA_MEDIA_EXTENSIONS = eu.AUDIO_EXTENSIONS | {".mp4", ".mov"}
 
 
 def parse_args() -> argparse.Namespace:
@@ -63,7 +64,13 @@ def parse_args() -> argparse.Namespace:
         "--wa_dir",
         type=Path,
         default=None,
-        help="Directory containing real WhatsApp-forwarded .ogg/.opus/.m4a/.wav clips.",
+        help="Directory containing real WhatsApp-forwarded .ogg/.opus/.m4a/.wav/.mp4/.mov clips.",
+    )
+    parser.add_argument(
+        "--default_variant",
+        choices=("shielded", "noise_ctrl", "orig"),
+        default="shielded",
+        help="Fallback variant when a WhatsApp filename (e.g. raj_wat.mp4) omits _shielded/_noise/_orig (default: shielded).",
     )
     parser.add_argument(
         "--manifest",
@@ -262,8 +269,9 @@ def discover_real_whatsapp_files(
     wa_dir: Path,
     manifest_path: Optional[Path],
     known_speakers: Dict[str, Path],
+    default_variant: str = "shielded",
 ) -> List[Dict[str, Any]]:
-    """Match real WhatsApp-forwarded files to (speaker, variant) via manifest or filename stem."""
+    """Match real WhatsApp-forwarded files (.ogg/.opus/.m4a/.wav/.mp4/.mov) to (speaker, variant)."""
     if not wa_dir.exists():
         raise FileNotFoundError(f"--wa_dir does not exist: {wa_dir.resolve()}")
 
@@ -291,7 +299,7 @@ def discover_real_whatsapp_files(
         return items
 
     for p in sorted(wa_dir.iterdir()):
-        if not p.is_file() or p.suffix.lower() not in eu.AUDIO_EXTENSIONS:
+        if not p.is_file() or p.suffix.lower() not in WA_MEDIA_EXTENSIONS:
             continue
         low = p.stem.lower()
         matched_spk: Optional[str] = None
@@ -312,9 +320,10 @@ def discover_real_whatsapp_files(
         elif "_orig" in low or "_clean" in low:
             variant = "orig"
         else:
-            raise ValueError(
-                f"Could not infer variant (shielded / noise_ctrl / orig) from filename '{p.name}'. "
-                "Include '_shielded' or '_noise_ctrl' in filename, or provide --manifest."
+            variant = normalize_variant(default_variant)
+            print(
+                f"[WARN] WhatsApp file '{p.name}' has no explicit variant tag (_shielded/_noise_ctrl/_orig); "
+                f"defaulting to --default_variant='{variant}'. Use --manifest or rename file if this is a control/orig clip."
             )
 
         items.append(
@@ -327,8 +336,49 @@ def discover_real_whatsapp_files(
         )
 
     if not items:
-        raise RuntimeError(f"No audio files discovered in --wa_dir: {wa_dir.resolve()}")
+        raise RuntimeError(
+            f"No supported audio/video files ({sorted(WA_MEDIA_EXTENSIONS)}) discovered in --wa_dir: {wa_dir.resolve()}"
+        )
     return items
+
+
+def extract_audio_pcm16_wav(
+    src: Path,
+    dst: Path,
+    sample_rate: int = eu.SR_ECAPA,
+    ffmpeg_bin: Optional[str] = None,
+) -> Path:
+    """
+    Reliably extract mono 16-bit PCM WAV from any audio or video container (.mp4/.mov/.ogg/.m4a/...)
+    using `-vn -ac 1 -ar <sr> -c:a pcm_s16le` (avoids `-c:a copy` container mismatch exit code 234).
+    """
+    if not src.exists():
+        raise FileNotFoundError(f"Source media file does not exist: {src}")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    ff = ffmpeg_bin or eu.find_ffmpeg()
+    if ff:
+        subprocess.check_call(
+            [
+                ff,
+                "-y",
+                "-loglevel",
+                "error",
+                "-i",
+                str(src),
+                "-vn",
+                "-ac",
+                "1",
+                "-ar",
+                str(sample_rate),
+                "-c:a",
+                "pcm_s16le",
+                str(dst),
+            ]
+        )
+        if not dst.exists() or dst.stat().st_size == 0:
+            raise RuntimeError(f"FFmpeg audio extraction produced empty output for '{src.name}' -> {dst}")
+        return dst
+    return eu.convert_to_wav(src, dst, sample_rate=sample_rate, ffmpeg_bin=None)
 
 
 def generate_simulated_opus_files(
@@ -397,8 +447,9 @@ def generate_simulated_opus_files(
     return items
 
 
-def run_dry_run_self_tests(tmp_dir: Path) -> None:
-    """Deterministic unit checks for manifest parser, xcorr lag alignment, and safe_pct_metric."""
+def run_dry_run_self_tests(tmp_dir: Path, ffmpeg_bin: Optional[str] = None) -> None:
+    """Deterministic unit checks for manifest parser, xcorr lag alignment, safe_pct_metric, and .mp4 extraction."""
+    import math
     import numpy as np
 
     # 1. Verify align_signals_xcorr recovers an exact injected 32.5 ms codec delay
@@ -432,7 +483,53 @@ def run_dry_run_self_tests(tmp_dir: Path) -> None:
     if parsed.get("WhatsApp Audio 2026-12-23.ogg") != ("jyot", "shielded"):
         raise AssertionError(f"Manifest JSON self-test failed: {parsed}")
 
-    print("[DRY RUN] Self-tests passed: xcorr lag (32.50 ms exact), safe_pct_metric guards, and manifest parser.")
+    # 4. Verify .mp4 container discovery, --default_variant fallback, and 16 kHz PCM16 extraction
+    if ffmpeg_bin:
+        mp4_dir = tmp_dir / "wa_mp4_test"
+        mp4_dir.mkdir(parents=True, exist_ok=True)
+        tone_wav = tmp_dir / "tone_1s.wav"
+        t = np.linspace(0.0, 1.0, sr, endpoint=False, dtype=np.float32)
+        eu.write_wav_pcm16(tone_wav, 0.2 * np.sin(2.0 * math.pi * 440.0 * t), sr)
+        test_mp4 = mp4_dir / "raj_wat.mp4"
+        subprocess.check_call(
+            [
+                ffmpeg_bin,
+                "-y",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=64x64:r=10:d=1",
+                "-i",
+                str(tone_wav),
+                "-c:v",
+                "mpeg4",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "64k",
+                "-shortest",
+                str(test_mp4),
+            ]
+        )
+        found_mp4 = discover_real_whatsapp_files(
+            wa_dir=mp4_dir,
+            manifest_path=None,
+            known_speakers={"raj": tone_wav},
+            default_variant="shielded",
+        )
+        if len(found_mp4) != 1 or found_mp4[0]["speaker"] != "raj" or found_mp4[0]["variant"] != "shielded":
+            raise AssertionError(f".mp4 discovery self-test failed: {found_mp4}")
+        ext_wav = extract_audio_pcm16_wav(test_mp4, tmp_dir / "raj_wat_16k.wav", eu.SR_ECAPA, ffmpeg_bin)
+        arr_ext, sr_ext = eu.read_wav_float32(ext_wav)
+        if sr_ext != eu.SR_ECAPA or len(arr_ext) < eu.SR_ECAPA // 2:
+            raise AssertionError(f".mp4 PCM16 extraction self-test failed: sr={sr_ext}, len={len(arr_ext)}")
+
+    print(
+        "[DRY RUN] Self-tests passed: xcorr lag (32.50 ms exact), safe_pct_metric guards, "
+        "manifest parser, and .mp4 -> 16 kHz pcm_s16le extraction."
+    )
 
 
 def synthesize_dryrun_pre_wavs(
@@ -581,13 +678,20 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="vax_gate3_") as tmp_str:
         tmp_dir = Path(tmp_str)
         if args.dry_run:
-            run_dry_run_self_tests(tmp_dir)
+            run_dry_run_self_tests(tmp_dir, ffmpeg_bin=ffmpeg_bin)
             if not pre_wavs and args.wa_dir is None:
                 pre_wavs = synthesize_dryrun_pre_wavs(known_speakers, tmp_dir, ffmpeg_bin)
 
         post_items: List[Dict[str, Any]] = []
         if args.wa_dir is not None:
-            post_items.extend(discover_real_whatsapp_files(args.wa_dir, args.manifest, known_speakers))
+            post_items.extend(
+                discover_real_whatsapp_files(
+                    args.wa_dir,
+                    args.manifest,
+                    known_speakers,
+                    default_variant=args.default_variant,
+                )
+            )
 
         if args.simulate_opus or (args.dry_run and not post_items):
             if not ffmpeg_bin:
@@ -617,12 +721,25 @@ def main() -> int:
             ch_src = item["channel_source"]
 
             meta = eu.probe_audio_metadata(src_p)
-            decoded_wav = eu.convert_to_wav(
+            extracted_16k = extract_audio_pcm16_wav(
                 src_p,
+                audio_out_dir / f"{spk}_{variant}_{ch_src.lower()}_{idx}_16k.wav",
+                eu.SR_ECAPA,
+                ffmpeg_bin,
+            )
+            if src_p.suffix.lower() != ".wav":
+                print(
+                    f"[Extract] {src_p.name} (container={src_p.suffix.lower()}, codec={meta['codec']}, "
+                    f"sr={meta['sample_rate']} Hz, kbps={meta['bitrate_kbps']}, dur={meta['duration_sec']}s) "
+                    f"-> {extracted_16k.name} (16 kHz mono pcm_s16le)"
+                )
+            decoded_wav = eu.convert_to_wav(
+                extracted_16k,
                 audio_out_dir / f"{spk}_{variant}_{ch_src.lower()}_{idx}_24k.wav",
                 eu.SR_F5,
                 ffmpeg_bin,
             )
+            item["decoded_16k_wav"] = extracted_16k
             item["decoded_24k_wav"] = decoded_wav
 
             deg_arr, _ = eu.read_wav_float32(decoded_wav)
