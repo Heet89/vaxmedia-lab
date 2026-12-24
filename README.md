@@ -116,3 +116,11 @@ from google.colab import drive; drive.mount("/content/drive"); get_ipython().sys
 ```bash
 /content/vax_env/bin/python phase0/social_shield_v2.py --input /content/drive/MyDrive/vaxmedia_data/reel.mp4 --profile instagram --output_dir /content/drive/MyDrive/vaxmedia_outputs/social_v2
 ```
+
+---
+
+## Social Shield v3 — STFT Harmonic Masking, 4s Chunk-Wise PGD & `afftdn`-BPDA (`phase0/social_shield_v3.py`)
+
+```python
+from google.colab import drive; drive.mount("/content/drive"); get_ipython().system("(git -C /content/vaxmedia-lab pull || git clone https://github.com/Heet89/vaxmedia-lab.git /content/vaxmedia-lab) && cd /content/vaxmedia-lab && bash phase0/colab_setup.sh && /content/vax_env/bin/python phase0/social_shield_v3.py --input_dir /content/drive/MyDrive/vaxmedia_data --profile all_social --chunk_sec 4.0 --hop_sec 2.0 --eval_platforms --output_dir /content/drive/MyDrive/vaxmedia_outputs/social_v3")
+```
