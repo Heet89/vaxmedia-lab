@@ -124,3 +124,19 @@ from google.colab import drive; drive.mount("/content/drive"); get_ipython().sys
 ```python
 from google.colab import drive; drive.mount("/content/drive"); get_ipython().system("(git -C /content/vaxmedia-lab pull || git clone https://github.com/Heet89/vaxmedia-lab.git /content/vaxmedia-lab) && cd /content/vaxmedia-lab && bash phase0/colab_setup.sh && /content/vax_env/bin/python phase0/social_shield_v3.py --input_dir /content/drive/MyDrive/vaxmedia_data --profile all_social --chunk_sec 4.0 --hop_sec 2.0 --eval_platforms --output_dir /content/drive/MyDrive/vaxmedia_outputs/social_v3")
 ```
+
+---
+
+## Social Shield Targeted — Distant-Speaker Attraction Push (`phase0/social_shield_targeted.py`)
+
+```python
+from google.colab import drive; drive.mount("/content/drive"); get_ipython().system("(git -C /content/vaxmedia-lab pull || git clone https://github.com/Heet89/vaxmedia-lab.git /content/vaxmedia-lab) && cd /content/vaxmedia-lab && bash phase0/colab_setup.sh && /content/vax_env/bin/python phase0/social_shield_targeted.py --input_dir /content/drive/MyDrive/vaxmedia_data --profile all_social --lambda_target 1.0 --eval_platforms --output_dir /content/drive/MyDrive/vaxmedia_outputs/social_targeted")
+```
+
+---
+
+## Judge-Ready Audio Demo Kit (`phase0/build_demo_kit.py`)
+
+```python
+from google.colab import drive; drive.mount("/content/drive"); get_ipython().system("(git -C /content/vaxmedia-lab pull || git clone https://github.com/Heet89/vaxmedia-lab.git /content/vaxmedia-lab) && cd /content/vaxmedia-lab && /content/vax_env/bin/python phase0/build_demo_kit.py --phase0_dir /content/drive/MyDrive/vaxmedia_outputs --output_dir /content/drive/MyDrive/vaxmedia_outputs/demo_kit")
+```

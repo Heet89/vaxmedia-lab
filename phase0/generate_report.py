@@ -49,6 +49,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--gate3_csv", type=Path, default=None, help="Path to Gate 3 gate3_results.csv.")
     parser.add_argument("--gate3_audit_csv", type=Path, default=None, help="Optional Gate 3 gate3_codec_audit.csv.")
     parser.add_argument("--gate4_csv", type=Path, default=None, help="Path to Gate 4 gate4_results.csv.")
+    parser.add_argument("--phase0_dir", type=Path, default=None, help="Optional Phase 0 outputs root to auto-discover gate3_eval/, social_v2/, and social_v3*/.")
+    parser.add_argument("--social_v2_csv", type=Path, default=None, help="Optional Social Shield v2 social_v2_results.csv.")
+    parser.add_argument("--social_v3_csv", type=Path, default=None, help="Optional Social Shield v3 social_v3_results.csv.")
     parser.add_argument(
         "--output_dir",
         type=Path,
@@ -357,6 +360,107 @@ def load_gate4(csv_path: Optional[Path]) -> Dict[str, Any]:
     }
 
 
+def load_social_shield_csv(csv_path: Optional[Path], label: str) -> Dict[str, Any]:
+    """Load social_v2_results.csv or social_v3_results.csv into per-platform summary."""
+    if csv_path is None or not csv_path.exists():
+        return {"available": False, "label": label}
+
+    with csv_path.open("r", encoding="utf-8") as f:
+        rows = [r for r in csv.DictReader(f) if _to_float(r.get("sim_shield")) is not None]
+    if not rows:
+        return {"available": False, "label": label}
+
+    speakers = sorted({str(r.get("speaker", "")).strip() for r in rows if r.get("speaker")})
+    by_plat: Dict[str, List[Dict[str, str]]] = {}
+    for r in rows:
+        by_plat.setdefault(str(r.get("platform", "Clean")).strip(), []).append(r)
+
+    platforms: Dict[str, Dict[str, Any]] = {}
+    for plat, p_rows in by_plat.items():
+        platforms[plat] = {
+            "n": len(p_rows),
+            "avg_orig": _mean([_to_float(r.get("sim_orig")) for r in p_rows]),
+            "avg_noise": _mean([_to_float(r.get("sim_noise_ctrl")) for r in p_rows]),
+            "avg_shield": _mean([_to_float(r.get("sim_shield")) for r in p_rows]),
+            "avg_drop": _mean([_to_float(r.get("drop_shield")) for r in p_rows]),
+            "avg_net_gain": _mean([_to_float(r.get("net_adv_gain")) for r in p_rows]),
+            "avg_stoi": _mean([_to_float(r.get("aligned_stoi_vs_orig")) for r in p_rows]),
+            "avg_snr_db": _mean([_to_float(r.get("shield_clean_snr_db")) for r in p_rows]),
+        }
+
+    overall_net = _mean([_to_float(r.get("net_adv_gain")) for r in rows])
+    return {
+        "available": True,
+        "label": label,
+        "path": csv_path,
+        "rows": rows,
+        "num_speakers": len(speakers),
+        "speakers": speakers,
+        "platforms": platforms,
+        "overall_net_gain": overall_net,
+        "positive": overall_net is not None and overall_net > 0.0,
+    }
+
+
+def resolve_gate3_fallback_path(
+    explicit_csv: Optional[Path],
+    phase0_dir: Optional[Path],
+    filename: str,
+) -> Optional[Path]:
+    """Resolve gate3_results.csv / gate3_codec_audit.csv prioritizing gate3_eval/ and gate3/ over gate3_sim/."""
+    if explicit_csv is not None and explicit_csv.exists():
+        return explicit_csv
+
+    search_roots: List[Path] = []
+    if phase0_dir is not None and phase0_dir.exists():
+        search_roots.append(phase0_dir)
+    if explicit_csv is not None:
+        search_roots.append(explicit_csv.parent.parent)
+        search_roots.append(explicit_csv.parent)
+
+    for root in search_roots:
+        for rel in (f"gate3_eval/{filename}", f"gate3/{filename}", filename, f"gate3_sim/{filename}"):
+            cand = root / rel
+            if cand.is_file():
+                return cand
+    return explicit_csv
+
+
+def discover_social_ablations(
+    phase0_dir: Optional[Path],
+    explicit_v2: Optional[Path],
+    explicit_v3: Optional[Path],
+) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """Auto-discover social_v2_results.csv and any social_v3*/social_v3_results.csv ablations."""
+    v2_path = explicit_v2 if (explicit_v2 is not None and explicit_v2.exists()) else None
+    if v2_path is None and phase0_dir is not None and phase0_dir.exists():
+        for rel in ("social_v2/social_v2_results.csv", "social_v2_results.csv"):
+            if (phase0_dir / rel).is_file():
+                v2_path = phase0_dir / rel
+                break
+    sv2 = load_social_shield_csv(v2_path, "social_v2 (locked)")
+
+    v3_paths: List[Path] = []
+    if explicit_v3 is not None and explicit_v3.exists():
+        v3_paths.append(explicit_v3)
+    if phase0_dir is not None and phase0_dir.exists():
+        direct = phase0_dir / "social_v3_results.csv"
+        if direct.is_file() and direct not in v3_paths:
+            v3_paths.append(direct)
+        for sub in sorted(phase0_dir.glob("social_v3*")):
+            cand = sub / "social_v3_results.csv"
+            if cand.is_file() and cand not in v3_paths:
+                v3_paths.append(cand)
+
+    sv3_runs: List[Dict[str, Any]] = []
+    for p in v3_paths:
+        lbl = p.parent.name if (phase0_dir is None or p.parent != phase0_dir) else "social_v3"
+        loaded = load_social_shield_csv(p, lbl)
+        if loaded.get("available"):
+            sv3_runs.append(loaded)
+    return sv2, sv3_runs
+
+
 # ---------------------------------------------------------------------------
 # Optional Headless Matplotlib PNG Chart Generation
 # ---------------------------------------------------------------------------
@@ -368,6 +472,8 @@ def maybe_generate_charts(
     g3: Dict[str, Any],
     g4: Dict[str, Any],
     output_dir: Path,
+    sv2: Optional[Dict[str, Any]] = None,
+    sv3_runs: Optional[List[Dict[str, Any]]] = None,
 ) -> List[str]:
     """Generate static PNG charts if matplotlib imports cleanly; never crash if absent."""
     try:
@@ -521,6 +627,35 @@ def maybe_generate_charts(
         plt.close(fig)
         created.append(p3.name)
 
+    # 4. Social Shield v2 vs v3 Psychoacoustic Ablation Chart (STOI vs net_adv_gain)
+    if sv2 and sv2.get("available") and sv3_runs:
+        ab_pts: List[Tuple[float, float, str, str]] = []
+        colors = ["#1f77b4", "#2ca02c", "#ff7f0e", "#9467bd"]
+        for r_idx, run in enumerate([sv2] + list(sv3_runs)):
+            col = colors[r_idx % len(colors)]
+            for plat, pd in run.get("platforms", {}).items():
+                st = pd.get("avg_stoi")
+                ng = pd.get("avg_net_gain")
+                if st is not None and ng is not None:
+                    ab_pts.append((float(st), float(ng), f"{run['label']}:{plat}", col))
+        if ab_pts:
+            fig, ax = plt.subplots(figsize=(7.6, 4.6), dpi=150)
+            for x, y, lbl, col in ab_pts:
+                ax.scatter([x], [y], c=col, s=75, edgecolors="#222222", alpha=0.9)
+                ax.annotate(lbl, (x, y), textcoords="offset points", xytext=(5, 4), fontsize=7.5)
+            ax.axvline(0.85, color="#2b8cbe", linestyle=":", linewidth=1.3, label="Min Target STOI (0.85)")
+            ax.axhline(0.08, color="#31a354", linestyle="--", linewidth=1.3, label="Target Net Gain (+0.08)")
+            ax.set_xlabel("Aligned STOI vs Clean Original")
+            ax.set_ylabel("Mean Net Adversarial Gain vs Equal-SNR Noise")
+            ax.set_title("Social Shield v2 vs. v3 Psychoacoustic Ablation (STOI vs. Protection)")
+            ax.legend(loc="best", fontsize=8.5)
+            ax.grid(True, alpha=0.25)
+            fig.tight_layout()
+            p4 = output_dir / "ablation_v2_vs_v3.png"
+            fig.savefig(str(p4))
+            plt.close(fig)
+            created.append(p4.name)
+
     return created
 
 
@@ -535,6 +670,8 @@ def build_markdown_report(
     g3: Dict[str, Any],
     g4: Dict[str, Any],
     chart_files: List[str],
+    sv2: Optional[Dict[str, Any]] = None,
+    sv3_runs: Optional[List[Dict[str, Any]]] = None,
 ) -> str:
     now_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
@@ -749,6 +886,27 @@ def build_markdown_report(
             )
         lines.append("")
 
+    # --- Social Shield v2 vs v3 Psychoacoustic Ablation ---
+    lines.append("### Social Media Multi-Platform & v2 vs. v3 Psychoacoustic Ablation")
+    if (not sv2 or not sv2.get("available")) and not sv3_runs:
+        lines.extend([f"- Status: **{PENDING_STR}**", ""])
+    else:
+        lines.extend(
+            [
+                "| Shield Run | Platform | `N` | Clean SNR (dB) | Aligned STOI | `sim_orig` | `sim_noise` | `sim_shield` | `drop_shield` | `net_adv_gain` |",
+                "| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+            ]
+        )
+        for run in ([sv2] if (sv2 and sv2.get("available")) else []) + list(sv3_runs or []):
+            for plat, pd in run.get("platforms", {}).items():
+                lines.append(
+                    f"| `{run['label']}` | `{plat}` | {pd['n']} | {_fmt(pd['avg_snr_db'], '.2f')} | "
+                    f"{_fmt(pd['avg_stoi'], '.4f')} | {_fmt(pd['avg_orig'], '.4f')} | "
+                    f"{_fmt(pd['avg_noise'], '.4f')} | {_fmt(pd['avg_shield'], '.4f')} | "
+                    f"{_fmt(pd['avg_drop'], '+.4f')} | {_fmt(pd['avg_net_gain'], '+.4f')} |"
+                )
+        lines.append("")
+
     # 3. Drafted Honest Limitations
     lines.extend(["## 3. Honest Empirical Limitations", ""])
     limitations: List[str] = []
@@ -794,11 +952,14 @@ def build_markdown_report(
         lines.append(f"- {lim}")
     lines.append("")
 
-    # 4. Data-Driven Pitch Track Recommendation
+    # 4. Data-Driven Pitch Track / Core Voice Shield Verdict
     lines.extend(["## 4. Recommended Hackathon Pitch Track", ""])
     g2_pass = g2.get("available") and g2.get("verdict") == "PASS"
+    v2_positive = bool(sv2 and sv2.get("available") and sv2.get("positive"))
     real_wa_data = g3["by_channel"].get("REAL_WHATSAPP") if g3.get("available") else None
     real_wa_pass = (real_wa_data is not None) and (real_wa_data.get("verdict") == "PASS")
+    g4_vuln = g4.get("available") and (g4.get("worst_recovery_pct") is not None and g4["worst_recovery_pct"] >= 50.0)
+    g4_survival_ok = g4.get("available") and not g4_vuln
 
     g2_fail = g2.get("available") and not g2_pass
     g3_any_fail = False
@@ -808,24 +969,29 @@ def build_markdown_report(
         elif real_wa_data is None and all("FAIL" in d["verdict"] for d in g3["by_channel"].values()):
             g3_any_fail = True
 
-    if g2_pass and real_wa_pass:
+    if (v2_positive or g2_pass) and real_wa_pass and g4_survival_ok:
+        rec_track = "CORE_VOICE_SHIELD_VALIDATED_WITH_CAVEATS"
+        rec_body = (
+            "Core Social Media Voice Shield (`social_v2` multi-platform positive + `REAL_WHATSAPP` Gate 3 PASS + "
+            "Gate 4 purifier survival > 50%) is empirically validated. Lead with **VaxMedia Social Voice Shield** "
+            "while transparently disclosing `N < 10`, long-clip variance, and diffusion purifier (`De-AntiFake` / `VocalBridge`) boundaries."
+        )
+    elif (v2_positive or g2_pass) and real_wa_pass and not g4_vuln:
         rec_track = "TRACK A — Hindi/Hinglish Voice Firewall + Exposure Audit + Family Guard"
         rec_body = (
-            "Both Gate 2 (black-box `F5-TTS` + `ECAPA-TDNN` with equal-SNR control) and real WhatsApp Gate 3 "
-            "(`REAL_WHATSAPP`) passed empirically. Lead with the **Proactive Mid-Band Voice Firewall** while "
-            "explicitly presenting Gate 4 purifier recovery numbers as transparent engineering boundaries."
+            "Both black-box shielding and real WhatsApp Gate 3 (`REAL_WHATSAPP`) passed empirically. "
+            "Lead with the **Proactive Mid-Band Voice Firewall** while completing Gate 4 purifier benchmarks."
         )
-    elif g2_fail or g3_any_fail:
+    elif g3_any_fail or g4_vuln or (g2_fail and not v2_positive):
         rec_track = "TRACK B (PIVOT) — Voice Exposure Audit + Empirical Reality Check + Clone-Proof Family Safe-Word"
         rec_body = (
-            "Empirical testing showed passive waveform perturbations lose protection under black-box transfer or "
-            "WhatsApp/Opus compression. Turn these real benchmark tables into VaxMedia's **'Why Passive Perturbations "
-            "Fail in the Wild' Reality Check** and lead with **Voice Exposure Risk Auditing + Dynamic Family Safe-Word Protocol**."
+            "Empirical testing showed passive waveform perturbations lose protection under black-box transfer, "
+            "WhatsApp/Opus compression, or adaptive purification. Lead with **Voice Exposure Risk Auditing + Dynamic Family Safe-Word Protocol**."
         )
     else:
         rec_track = "AWAITING REAL DATA (Keep Track B Pivot Ready Until Real WhatsApp Gate 3 Completes)"
         rec_body = (
-            "One or more critical proof gates (Gate 2 or `REAL_WHATSAPP` Gate 3) have not completed yet. "
+            "One or more critical proof gates (`social_v2`/Gate 2 or `REAL_WHATSAPP` Gate 3) have not completed yet. "
             "Do not claim WhatsApp survival until `REAL_WHATSAPP` rows pass Gate 3."
         )
 
@@ -940,14 +1106,25 @@ def main() -> int:
     if args.dry_run:
         return run_dry_run_verification(args.output_dir)
 
+    inferred_root = args.phase0_dir
+    if inferred_root is None:
+        for p_arg in (args.gate2_csv, args.gate3_csv, args.gate4_csv, args.gate1_json):
+            if p_arg is not None:
+                inferred_root = p_arg.parent.parent
+                break
+
+    g3_csv_resolved = resolve_gate3_fallback_path(args.gate3_csv, inferred_root, "gate3_results.csv")
+    g3_audit_resolved = resolve_gate3_fallback_path(args.gate3_audit_csv, inferred_root, "gate3_codec_audit.csv")
+
     g1 = load_gate1(args.gate1_json)
     g2 = load_gate2(args.gate2_csv)
-    g3 = load_gate3(args.gate3_csv, args.gate3_audit_csv)
+    g3 = load_gate3(g3_csv_resolved, g3_audit_resolved)
     g4 = load_gate4(args.gate4_csv)
+    sv2, sv3_runs = discover_social_ablations(inferred_root, args.social_v2_csv, args.social_v3_csv)
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    charts = maybe_generate_charts(g1, g2, g3, g4, args.output_dir)
-    md = build_markdown_report(g1, g2, g3, g4, charts)
+    charts = maybe_generate_charts(g1, g2, g3, g4, args.output_dir, sv2=sv2, sv3_runs=sv3_runs)
+    md = build_markdown_report(g1, g2, g3, g4, charts, sv2=sv2, sv3_runs=sv3_runs)
 
     report_path = args.output_dir / "PHASE0_REPORT.md"
     report_path.write_text(md, encoding="utf-8")
