@@ -49,8 +49,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--gate3_csv", type=Path, default=None, help="Path to Gate 3 gate3_results.csv.")
     parser.add_argument("--gate3_audit_csv", type=Path, default=None, help="Optional Gate 3 gate3_codec_audit.csv.")
     parser.add_argument("--gate4_csv", type=Path, default=None, help="Path to Gate 4 gate4_results.csv.")
-    parser.add_argument("--phase0_dir", type=Path, default=None, help="Optional Phase 0 outputs root to auto-discover gate3_eval/, social_v2/, and social_v3*/.")
+    parser.add_argument("--phase0_dir", type=Path, default=None, help="Optional Phase 0 outputs root to auto-discover gate3_eval/, social_v2/, social_targeted/, and social_v3*/.")
     parser.add_argument("--social_v2_csv", type=Path, default=None, help="Optional Social Shield v2 social_v2_results.csv.")
+    parser.add_argument("--social_targeted_csv", type=Path, default=None, help="Optional Social Shield Targeted social_targeted_results.csv.")
     parser.add_argument("--social_v3_csv", type=Path, default=None, help="Optional Social Shield v3 social_v3_results.csv.")
     parser.add_argument(
         "--output_dir",
@@ -220,8 +221,24 @@ def load_gate3(csv_path: Optional[Path], audit_csv_path: Optional[Path]) -> Dict
     for ch, ch_rows in sorted(by_channel_raw.items()):
         shield_rows = [r for r in ch_rows if str(r.get("variant", "")).strip() == "shielded"]
         noise_rows = [r for r in ch_rows if str(r.get("variant", "")).strip() == "noise_ctrl"]
+        noise_post_by_spk = {
+            str(r.get("speaker", "")).strip(): _to_float(r.get("sim_post_channel"))
+            for r in noise_rows
+            if str(r.get("speaker", "")).strip() and _to_float(r.get("sim_post_channel")) is not None
+        }
         target = shield_rows if shield_rows else ch_rows
         speakers = sorted({str(r.get("speaker", "")).strip() for r in target if r.get("speaker")})
+
+        net_vals: List[Optional[float]] = []
+        for r in target:
+            ng = _to_float(r.get("net_gain_vs_noise"))
+            if ng is None:
+                spk_id = str(r.get("speaker", "")).strip()
+                sh_post = _to_float(r.get("sim_post_channel"))
+                ns_post = noise_post_by_spk.get(spk_id)
+                if sh_post is not None and ns_post is not None:
+                    ng = ns_post - sh_post
+            net_vals.append(ng)
 
         avg_orig = _mean([_to_float(r.get("sim_orig")) for r in target])
         avg_pre = _mean([_to_float(r.get("sim_pre_wa_shield")) for r in target])
@@ -229,7 +246,8 @@ def load_gate3(csv_path: Optional[Path], audit_csv_path: Optional[Path]) -> Dict
         avg_post_noise = _mean([_to_float(r.get("sim_post_channel")) for r in noise_rows]) if noise_rows else None
         avg_drop = _mean([_to_float(r.get("post_wa_drop")) for r in target])
         avg_ret = _mean([_to_float(r.get("protection_retention_pct")) for r in target])
-        avg_net_gain = _mean([_to_float(r.get("net_gain_vs_noise")) for r in target])
+        avg_net_gain = _mean(net_vals)
+        has_noise_ctrl = bool(noise_rows) or (avg_net_gain is not None)
         avg_stoi = _mean([_to_float(r.get("stoi_vs_orig")) for r in target])
         avg_snr_orig = _mean([_to_float(r.get("snr_vs_orig_db")) for r in target])
         avg_lag = _mean([_to_float(r.get("lag_ms")) for r in target])
@@ -255,6 +273,7 @@ def load_gate3(csv_path: Optional[Path], audit_csv_path: Optional[Path]) -> Dict
         by_channel[ch] = {
             "channel_source": ch,
             "is_real_whatsapp": is_real,
+            "has_noise_ctrl": has_noise_ctrl,
             "rows": ch_rows,
             "shield_rows": shield_rows,
             "num_speakers": len(speakers),
@@ -361,7 +380,7 @@ def load_gate4(csv_path: Optional[Path]) -> Dict[str, Any]:
 
 
 def load_social_shield_csv(csv_path: Optional[Path], label: str) -> Dict[str, Any]:
-    """Load social_v2_results.csv or social_v3_results.csv into per-platform summary."""
+    """Load social_v2_results.csv, social_targeted_results.csv, or social_v3_results.csv into per-platform summary."""
     if csv_path is None or not csv_path.exists():
         return {"available": False, "label": label}
 
@@ -372,23 +391,39 @@ def load_social_shield_csv(csv_path: Optional[Path], label: str) -> Dict[str, An
 
     speakers = sorted({str(r.get("speaker", "")).strip() for r in rows if r.get("speaker")})
     by_plat: Dict[str, List[Dict[str, str]]] = {}
+    target_pairs: set[str] = set()
     for r in rows:
         by_plat.setdefault(str(r.get("platform", "Clean")).strip(), []).append(r)
+        s_spk = str(r.get("speaker", "")).strip()
+        t_spk = str(r.get("target_speaker_id", "")).strip()
+        if s_spk and t_spk:
+            target_pairs.add(f"{s_spk}->{t_spk}")
 
     platforms: Dict[str, Dict[str, Any]] = {}
+    total_pos = 0
+    total_scored = 0
     for plat, p_rows in by_plat.items():
+        p_nets = [_to_float(r.get("net_adv_gain")) for r in p_rows]
+        p_valid = [v for v in p_nets if v is not None]
+        p_pos = sum(1 for v in p_valid if v > 0.0)
+        total_pos += p_pos
+        total_scored += len(p_valid)
         platforms[plat] = {
             "n": len(p_rows),
+            "pos_net_count": p_pos,
+            "scored_net_count": len(p_valid),
+            "pos_ratio": f"{p_pos}/{len(p_valid)}" if p_valid else "N/A",
             "avg_orig": _mean([_to_float(r.get("sim_orig")) for r in p_rows]),
             "avg_noise": _mean([_to_float(r.get("sim_noise_ctrl")) for r in p_rows]),
             "avg_shield": _mean([_to_float(r.get("sim_shield")) for r in p_rows]),
             "avg_drop": _mean([_to_float(r.get("drop_shield")) for r in p_rows]),
-            "avg_net_gain": _mean([_to_float(r.get("net_adv_gain")) for r in p_rows]),
+            "avg_net_gain": _mean(p_nets),
             "avg_stoi": _mean([_to_float(r.get("aligned_stoi_vs_orig")) for r in p_rows]),
             "avg_snr_db": _mean([_to_float(r.get("shield_clean_snr_db")) for r in p_rows]),
         }
 
     overall_net = _mean([_to_float(r.get("net_adv_gain")) for r in rows])
+    overall_stoi = _mean([_to_float(r.get("aligned_stoi_vs_orig")) for r in rows])
     return {
         "available": True,
         "label": label,
@@ -397,7 +432,12 @@ def load_social_shield_csv(csv_path: Optional[Path], label: str) -> Dict[str, An
         "num_speakers": len(speakers),
         "speakers": speakers,
         "platforms": platforms,
+        "positive_rows": total_pos,
+        "total_rows": total_scored,
+        "positive_ratio": f"{total_pos}/{total_scored}" if total_scored else "N/A",
+        "target_pairings": sorted(target_pairs),
         "overall_net_gain": overall_net,
+        "overall_stoi": overall_stoi,
         "positive": overall_net is not None and overall_net > 0.0,
     }
 
@@ -430,15 +470,30 @@ def discover_social_ablations(
     phase0_dir: Optional[Path],
     explicit_v2: Optional[Path],
     explicit_v3: Optional[Path],
-) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
-    """Auto-discover social_v2_results.csv and any social_v3*/social_v3_results.csv ablations."""
+    explicit_targeted: Optional[Path] = None,
+) -> Tuple[Dict[str, Any], Dict[str, Any], List[Dict[str, Any]]]:
+    """Auto-discover social_v2_results.csv, social_targeted_results.csv, and any social_v3*/social_v3_results.csv ablations."""
     v2_path = explicit_v2 if (explicit_v2 is not None and explicit_v2.exists()) else None
     if v2_path is None and phase0_dir is not None and phase0_dir.exists():
         for rel in ("social_v2/social_v2_results.csv", "social_v2_results.csv"):
             if (phase0_dir / rel).is_file():
                 v2_path = phase0_dir / rel
                 break
-    sv2 = load_social_shield_csv(v2_path, "social_v2 (locked)")
+    sv2 = load_social_shield_csv(v2_path, "social_v2 (Validated Baseline)")
+
+    tgt_path = explicit_targeted if (explicit_targeted is not None and explicit_targeted.exists()) else None
+    if tgt_path is None and phase0_dir is not None and phase0_dir.exists():
+        for rel in ("social_targeted/social_targeted_results.csv", "social_targeted_results.csv"):
+            if (phase0_dir / rel).is_file():
+                tgt_path = phase0_dir / rel
+                break
+        if tgt_path is None:
+            for sub in sorted(phase0_dir.glob("social_targeted*")):
+                cand = sub / "social_targeted_results.csv"
+                if cand.is_file():
+                    tgt_path = cand
+                    break
+    sv_targeted = load_social_shield_csv(tgt_path, "social_targeted (Targeted Decoy)")
 
     v3_paths: List[Path] = []
     if explicit_v3 is not None and explicit_v3.exists():
@@ -455,10 +510,10 @@ def discover_social_ablations(
     sv3_runs: List[Dict[str, Any]] = []
     for p in v3_paths:
         lbl = p.parent.name if (phase0_dir is None or p.parent != phase0_dir) else "social_v3"
-        loaded = load_social_shield_csv(p, lbl)
+        loaded = load_social_shield_csv(p, f"{lbl} (STFT Hard-Stop Ablation)")
         if loaded.get("available"):
             sv3_runs.append(loaded)
-    return sv2, sv3_runs
+    return sv2, sv_targeted, sv3_runs
 
 
 # ---------------------------------------------------------------------------
@@ -474,6 +529,7 @@ def maybe_generate_charts(
     output_dir: Path,
     sv2: Optional[Dict[str, Any]] = None,
     sv3_runs: Optional[List[Dict[str, Any]]] = None,
+    sv_targeted: Optional[Dict[str, Any]] = None,
 ) -> List[str]:
     """Generate static PNG charts if matplotlib imports cleanly; never crash if absent."""
     try:
@@ -627,34 +683,67 @@ def maybe_generate_charts(
         plt.close(fig)
         created.append(p3.name)
 
-    # 4. Social Shield v2 vs v3 Psychoacoustic Ablation Chart (STOI vs net_adv_gain)
-    if sv2 and sv2.get("available") and sv3_runs:
-        ab_pts: List[Tuple[float, float, str, str]] = []
-        colors = ["#1f77b4", "#2ca02c", "#ff7f0e", "#9467bd"]
-        for r_idx, run in enumerate([sv2] + list(sv3_runs)):
-            col = colors[r_idx % len(colors)]
+    # 4. Social Shield Multi-Platform & Ablation Comparison Chart (v2 vs Targeted vs v3: STOI vs net_adv_gain)
+    social_series: List[Tuple[Dict[str, Any], str, str]] = []
+    if sv2 and sv2.get("available"):
+        social_series.append((sv2, "#1f77b4", "o"))
+    if sv_targeted and sv_targeted.get("available"):
+        social_series.append((sv_targeted, "#d62728", "D"))
+    v3_palette = [("#2ca02c", "^"), ("#ff7f0e", "s"), ("#9467bd", "P")]
+    for idx_v3, v3_run in enumerate(sv3_runs or []):
+        if v3_run and v3_run.get("available"):
+            col_v3, mk_v3 = v3_palette[idx_v3 % len(v3_palette)]
+            social_series.append((v3_run, col_v3, mk_v3))
+
+    if len(social_series) >= 2 or (sv_targeted and sv_targeted.get("available")):
+        plotted_any = False
+        fig, ax = plt.subplots(figsize=(8.0, 4.8), dpi=150)
+        for run, col, marker in social_series:
+            xs_s: List[float] = []
+            ys_s: List[float] = []
+            plat_lbls: List[str] = []
             for plat, pd in run.get("platforms", {}).items():
                 st = pd.get("avg_stoi")
                 ng = pd.get("avg_net_gain")
                 if st is not None and ng is not None:
-                    ab_pts.append((float(st), float(ng), f"{run['label']}:{plat}", col))
-        if ab_pts:
-            fig, ax = plt.subplots(figsize=(7.6, 4.6), dpi=150)
-            for x, y, lbl, col in ab_pts:
-                ax.scatter([x], [y], c=col, s=75, edgecolors="#222222", alpha=0.9)
-                ax.annotate(lbl, (x, y), textcoords="offset points", xytext=(5, 4), fontsize=7.5)
+                    xs_s.append(float(st))
+                    ys_s.append(float(ng))
+                    plat_lbls.append(plat)
+            if xs_s:
+                plotted_any = True
+                series_lbl = f"{run['label']} [{run.get('positive_ratio', 'N/A')} pos]"
+                ax.scatter(
+                    xs_s,
+                    ys_s,
+                    c=col,
+                    marker=marker,
+                    s=78,
+                    edgecolors="#222222",
+                    alpha=0.9,
+                    label=series_lbl,
+                )
+                for x_pt, y_pt, p_lbl in zip(xs_s, ys_s, plat_lbls):
+                    short_p = (
+                        p_lbl.replace("WhatsApp_Opus_16k", "WA")
+                        .replace("Instagram_AAC_96k", "IG")
+                        .replace("YouTube_AAC_128k", "YT")
+                    )
+                    ax.annotate(short_p, (x_pt, y_pt), textcoords="offset points", xytext=(5, 4), fontsize=7.5)
+        if plotted_any:
             ax.axvline(0.85, color="#2b8cbe", linestyle=":", linewidth=1.3, label="Min Target STOI (0.85)")
             ax.axhline(0.08, color="#31a354", linestyle="--", linewidth=1.3, label="Target Net Gain (+0.08)")
             ax.set_xlabel("Aligned STOI vs Clean Original")
             ax.set_ylabel("Mean Net Adversarial Gain vs Equal-SNR Noise")
-            ax.set_title("Social Shield v2 vs. v3 Psychoacoustic Ablation (STOI vs. Protection)")
-            ax.legend(loc="best", fontsize=8.5)
+            ax.set_title("Social Shield Multi-Platform Comparison (v2 vs. Targeted Decoy vs. v3)")
+            ax.legend(loc="best", fontsize=8.0)
             ax.grid(True, alpha=0.25)
             fig.tight_layout()
             p4 = output_dir / "ablation_v2_vs_v3.png"
             fig.savefig(str(p4))
             plt.close(fig)
             created.append(p4.name)
+        else:
+            plt.close(fig)
 
     return created
 
@@ -672,6 +761,7 @@ def build_markdown_report(
     chart_files: List[str],
     sv2: Optional[Dict[str, Any]] = None,
     sv3_runs: Optional[List[Dict[str, Any]]] = None,
+    sv_targeted: Optional[Dict[str, Any]] = None,
 ) -> str:
     now_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
@@ -886,24 +976,44 @@ def build_markdown_report(
             )
         lines.append("")
 
-    # --- Social Shield v2 vs v3 Psychoacoustic Ablation ---
-    lines.append("### Social Media Multi-Platform & v2 vs. v3 Psychoacoustic Ablation")
-    if (not sv2 or not sv2.get("available")) and not sv3_runs:
+    # --- Social Shield Multi-Platform & Psychoacoustic Ablation ---
+    lines.append("### Social Media Multi-Platform & Psychoacoustic Ablation")
+    all_social_runs = (
+        ([sv2] if (sv2 and sv2.get("available")) else [])
+        + ([sv_targeted] if (sv_targeted and sv_targeted.get("available")) else [])
+        + list(sv3_runs or [])
+    )
+    if not all_social_runs:
         lines.extend([f"- Status: **{PENDING_STR}**", ""])
     else:
+        for run in all_social_runs:
+            pair_note = (
+                f" | Decoy pairs: `{', '.join(run['target_pairings'])}`"
+                if run.get("target_pairings")
+                else ""
+            )
+            lines.append(
+                f"- **{run['label']}**: `{run.get('positive_ratio', 'N/A')} positive net_adv_gain` "
+                f"(Mean Net Gain=`{_fmt(run.get('overall_net_gain'), '+.4f')}`, "
+                f"Mean STOI=`{_fmt(run.get('overall_stoi'), '.4f')}`{pair_note})"
+            )
+        if not (sv_targeted and sv_targeted.get("available")):
+            lines.append(f"- **social_targeted (Targeted Decoy)**: `{PENDING_STR}`")
         lines.extend(
             [
-                "| Shield Run | Platform | `N` | Clean SNR (dB) | Aligned STOI | `sim_orig` | `sim_noise` | `sim_shield` | `drop_shield` | `net_adv_gain` |",
-                "| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+                "",
+                "| Shield Run | Platform | `N` | Pos Gain (`net_adv_gain > 0`) | Clean SNR (dB) | Aligned STOI | `sim_orig` | `sim_noise` | `sim_shield` | `drop_shield` | `net_adv_gain` |",
+                "| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
             ]
         )
-        for run in ([sv2] if (sv2 and sv2.get("available")) else []) + list(sv3_runs or []):
+        for run in all_social_runs:
             for plat, pd in run.get("platforms", {}).items():
                 lines.append(
-                    f"| `{run['label']}` | `{plat}` | {pd['n']} | {_fmt(pd['avg_snr_db'], '.2f')} | "
-                    f"{_fmt(pd['avg_stoi'], '.4f')} | {_fmt(pd['avg_orig'], '.4f')} | "
-                    f"{_fmt(pd['avg_noise'], '.4f')} | {_fmt(pd['avg_shield'], '.4f')} | "
-                    f"{_fmt(pd['avg_drop'], '+.4f')} | {_fmt(pd['avg_net_gain'], '+.4f')} |"
+                    f"| `{run['label']}` | `{plat}` | {pd['n']} | `{pd.get('pos_ratio', 'N/A')}` | "
+                    f"{_fmt(pd['avg_snr_db'], '.2f')} | {_fmt(pd['avg_stoi'], '.4f')} | "
+                    f"{_fmt(pd['avg_orig'], '.4f')} | {_fmt(pd['avg_noise'], '.4f')} | "
+                    f"{_fmt(pd['avg_shield'], '.4f')} | {_fmt(pd['avg_drop'], '+.4f')} | "
+                    f"{_fmt(pd['avg_net_gain'], '+.4f')} |"
                 )
         lines.append("")
 
@@ -931,6 +1041,11 @@ def build_markdown_report(
             f"and STOI `{_fmt(g2['avg_stoi'])}`, falling short of the `>= +0.08` net gain / `>= 0.85` STOI threshold."
         )
     if g3.get("available"):
+        if "REAL_WHATSAPP" in g3["by_channel"] and not g3["by_channel"]["REAL_WHATSAPP"].get("has_noise_ctrl"):
+            limitations.append(
+                "**Missing Post-WhatsApp Noise Control**: Gate 3 `REAL_WHATSAPP` run did not include post-WhatsApp "
+                "`noise_ctrl` clips (`net_gain_vs_noise` is N/A)."
+            )
         for ch_name, ch_d in g3["by_channel"].items():
             if "PASS" not in ch_d["verdict"]:
                 limitations.append(
@@ -955,7 +1070,10 @@ def build_markdown_report(
     # 4. Data-Driven Pitch Track / Core Voice Shield Verdict
     lines.extend(["## 4. Recommended Hackathon Pitch Track", ""])
     g2_pass = g2.get("available") and g2.get("verdict") == "PASS"
-    v2_positive = bool(sv2 and sv2.get("available") and sv2.get("positive"))
+    v2_positive = bool(
+        (sv2 and sv2.get("available") and sv2.get("positive"))
+        or (sv_targeted and sv_targeted.get("available") and sv_targeted.get("positive"))
+    )
     real_wa_data = g3["by_channel"].get("REAL_WHATSAPP") if g3.get("available") else None
     real_wa_pass = (real_wa_data is not None) and (real_wa_data.get("verdict") == "PASS")
     g4_vuln = g4.get("available") and (g4.get("worst_recovery_pct") is not None and g4["worst_recovery_pct"] >= 50.0)
@@ -1120,11 +1238,17 @@ def main() -> int:
     g2 = load_gate2(args.gate2_csv)
     g3 = load_gate3(g3_csv_resolved, g3_audit_resolved)
     g4 = load_gate4(args.gate4_csv)
-    sv2, sv3_runs = discover_social_ablations(inferred_root, args.social_v2_csv, args.social_v3_csv)
+    sv2, sv_targeted, sv3_runs = discover_social_ablations(
+        inferred_root, args.social_v2_csv, args.social_v3_csv, args.social_targeted_csv
+    )
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    charts = maybe_generate_charts(g1, g2, g3, g4, args.output_dir, sv2=sv2, sv3_runs=sv3_runs)
-    md = build_markdown_report(g1, g2, g3, g4, charts, sv2=sv2, sv3_runs=sv3_runs)
+    charts = maybe_generate_charts(
+        g1, g2, g3, g4, args.output_dir, sv2=sv2, sv3_runs=sv3_runs, sv_targeted=sv_targeted
+    )
+    md = build_markdown_report(
+        g1, g2, g3, g4, charts, sv2=sv2, sv3_runs=sv3_runs, sv_targeted=sv_targeted
+    )
 
     report_path = args.output_dir / "PHASE0_REPORT.md"
     report_path.write_text(md, encoding="utf-8")

@@ -192,25 +192,50 @@ def discover_and_summarize(phase0_dir: Path) -> Dict[str, Any]:
     )
 
     by_channel_rows: Dict[str, List[Dict[str, str]]] = {}
+    seen_g3_keys: set[tuple[str, str, str]] = set()
     for p in g3_paths:
         with p.open("r", encoding="utf-8") as f:
             for r in csv.DictReader(f):
                 if _to_float(r.get("sim_post_channel")) is None:
                     continue
                 ch = str(r.get("channel_source", "UNKNOWN")).strip()
+                spk_k = str(r.get("speaker", "")).strip()
+                var_k = str(r.get("variant", "shielded")).strip() or "shielded"
+                dedup_k = (ch, spk_k, var_k)
+                if dedup_k in seen_g3_keys:
+                    continue
+                seen_g3_keys.add(dedup_k)
                 by_channel_rows.setdefault(ch, []).append(r)
 
     gate3_channels: Dict[str, Dict[str, Any]] = {}
     for ch, ch_rows in sorted(by_channel_rows.items()):
         sh_rows = [r for r in ch_rows if str(r.get("variant", "")).strip() == "shielded"]
+        ns_rows = [r for r in ch_rows if str(r.get("variant", "")).strip() == "noise_ctrl"]
+        ns_post_by_spk = {
+            str(r.get("speaker", "")).strip(): _to_float(r.get("sim_post_channel"))
+            for r in ns_rows
+            if str(r.get("speaker", "")).strip() and _to_float(r.get("sim_post_channel")) is not None
+        }
         target = sh_rows if sh_rows else ch_rows
         spks = sorted({str(r.get("speaker", "")).strip() for r in target if r.get("speaker")})
         n_spk = len(spks)
         speaker_counts.append(n_spk)
 
+        net_vals: List[Optional[float]] = []
+        for r in target:
+            ng = _to_float(r.get("net_gain_vs_noise"))
+            if ng is None:
+                spk_id = str(r.get("speaker", "")).strip()
+                sh_post = _to_float(r.get("sim_post_channel"))
+                ns_post = ns_post_by_spk.get(spk_id)
+                if sh_post is not None and ns_post is not None:
+                    ng = ns_post - sh_post
+            net_vals.append(ng)
+
         avg_drop = _mean([_to_float(r.get("post_wa_drop")) for r in target])
         avg_ret = _mean([_to_float(r.get("protection_retention_pct")) for r in target])
-        avg_net = _mean([_to_float(r.get("net_gain_vs_noise")) for r in target])
+        avg_net = _mean(net_vals)
+        has_noise_ctrl = bool(ns_rows) or (avg_net is not None)
         avg_stoi = _mean([_to_float(r.get("stoi_vs_orig")) for r in target])
         avg_kbps = _mean([_to_float(r.get("bitrate_kbps")) for r in target])
         avg_lag = _mean([_to_float(r.get("lag_ms")) for r in target])
@@ -228,6 +253,7 @@ def discover_and_summarize(phase0_dir: Path) -> Dict[str, Any]:
         gate3_channels[ch] = {
             "status": st,
             "is_real_whatsapp": is_real,
+            "has_noise_ctrl": has_noise_ctrl,
             "num_speakers": n_spk,
             "avg_post_drop": avg_drop,
             "avg_retention_pct": avg_ret,
@@ -241,12 +267,12 @@ def discover_and_summarize(phase0_dir: Path) -> Dict[str, Any]:
         caveats.append(
             "Gate 3 currently contains `SIMULATED_OPUS` transcoding only — NOT real WhatsApp mobile proof."
         )
-    elif "REAL_WHATSAPP" in gate3_channels and gate3_channels["REAL_WHATSAPP"].get("avg_net_gain_vs_noise") is None:
+    elif "REAL_WHATSAPP" in gate3_channels and not gate3_channels["REAL_WHATSAPP"].get("has_noise_ctrl"):
         caveats.append(
             "Gate 3 `REAL_WHATSAPP` run did not include post-WhatsApp `noise_ctrl` clips (`net_gain_vs_noise` is N/A)."
         )
 
-    # --- Social Shield v2 (Locked) & v3 (Psychoacoustic Ablations) ---
+    # --- Social Shield v2 (Validated Baseline), Targeted Decoy, & v3 (STFT Ablations) ---
     def _load_social_csv(csv_p: Path, label: str) -> Optional[Dict[str, Any]]:
         with csv_p.open("r", encoding="utf-8") as f:
             s_rows = [r for r in csv.DictReader(f) if _to_float(r.get("sim_shield")) is not None]
@@ -255,19 +281,34 @@ def discover_and_summarize(phase0_dir: Path) -> Dict[str, Any]:
         spks = sorted({str(r.get("speaker", "")).strip() for r in s_rows if r.get("speaker")})
         speaker_counts.append(len(spks))
         by_plat: Dict[str, List[Dict[str, str]]] = {}
+        target_pairs: set[str] = set()
         for r in s_rows:
             by_plat.setdefault(str(r.get("platform", "Clean")).strip(), []).append(r)
+            t_spk = str(r.get("target_speaker_id", "")).strip()
+            s_spk = str(r.get("speaker", "")).strip()
+            if s_spk and t_spk:
+                target_pairs.add(f"{s_spk}->{t_spk}")
 
         plat_summary: Dict[str, Dict[str, Any]] = {}
         weak_speakers: List[str] = []
+        total_pos = 0
+        total_scored = 0
         for plat, p_rows in by_plat.items():
+            p_nets = [_to_float(r.get("net_adv_gain")) for r in p_rows]
+            p_valid = [v for v in p_nets if v is not None]
+            p_pos = sum(1 for v in p_valid if v > 0.0)
+            total_pos += p_pos
+            total_scored += len(p_valid)
             plat_summary[plat] = {
                 "n": len(p_rows),
+                "pos_net_count": p_pos,
+                "scored_net_count": len(p_valid),
+                "pos_ratio": f"{p_pos}/{len(p_valid)}" if p_valid else "N/A",
                 "avg_orig": _mean([_to_float(r.get("sim_orig")) for r in p_rows]),
                 "avg_noise": _mean([_to_float(r.get("sim_noise_ctrl")) for r in p_rows]),
                 "avg_shield": _mean([_to_float(r.get("sim_shield")) for r in p_rows]),
                 "avg_drop": _mean([_to_float(r.get("drop_shield")) for r in p_rows]),
-                "avg_net_gain": _mean([_to_float(r.get("net_adv_gain")) for r in p_rows]),
+                "avg_net_gain": _mean(p_nets),
                 "avg_stoi": _mean([_to_float(r.get("aligned_stoi_vs_orig")) for r in p_rows]),
                 "avg_snr_db": _mean([_to_float(r.get("shield_clean_snr_db")) for r in p_rows]),
             }
@@ -287,6 +328,10 @@ def discover_and_summarize(phase0_dir: Path) -> Dict[str, Any]:
             "num_speakers": len(spks),
             "speakers": spks,
             "platforms": plat_summary,
+            "positive_rows": total_pos,
+            "total_rows": total_scored,
+            "positive_ratio": f"{total_pos}/{total_scored}" if total_scored else "N/A",
+            "target_pairings": sorted(target_pairs),
             "overall_net_gain": overall_net,
             "overall_drop": overall_drop,
             "overall_stoi": overall_stoi,
@@ -297,7 +342,7 @@ def discover_and_summarize(phase0_dir: Path) -> Dict[str, Any]:
     social_v2_path = _find_first(phase0_dir, ["social_v2/social_v2_results.csv", "social_v2_results.csv"])
     social_v2: Dict[str, Any] = {"status": "PENDING", "path": None}
     if social_v2_path is not None:
-        loaded_v2 = _load_social_csv(social_v2_path, "social_v2 (locked)")
+        loaded_v2 = _load_social_csv(social_v2_path, "social_v2 (Validated Baseline)")
         if loaded_v2 is not None:
             pos_net = loaded_v2["overall_net_gain"] is not None and loaded_v2["overall_net_gain"] > 0.0
             social_v2 = {"status": "POSITIVE" if pos_net else "WEAK", **loaded_v2}
@@ -305,6 +350,23 @@ def discover_and_summarize(phase0_dir: Path) -> Dict[str, Any]:
                 caveats.append(
                     f"Long-clip / per-speaker variance in `social_v2`: weaker Clean net_adv_gain on {', '.join(loaded_v2['weak_clean_speakers'])}."
                 )
+
+    social_targeted_path = _find_first(
+        phase0_dir,
+        ["social_targeted/social_targeted_results.csv", "social_targeted_results.csv"],
+    )
+    if social_targeted_path is None and phase0_dir.exists():
+        for sub in sorted(phase0_dir.glob("social_targeted*")):
+            cand = sub / "social_targeted_results.csv"
+            if cand.is_file():
+                social_targeted_path = cand
+                break
+    social_targeted: Dict[str, Any] = {"status": "PENDING", "path": None}
+    if social_targeted_path is not None:
+        loaded_tgt = _load_social_csv(social_targeted_path, "social_targeted (Targeted Decoy)")
+        if loaded_tgt is not None:
+            pos_tgt = loaded_tgt["overall_net_gain"] is not None and loaded_tgt["overall_net_gain"] > 0.0
+            social_targeted = {"status": "POSITIVE" if pos_tgt else "WEAK", **loaded_tgt}
 
     social_v3_runs: List[Dict[str, Any]] = []
     if phase0_dir.exists():
@@ -318,7 +380,7 @@ def discover_and_summarize(phase0_dir: Path) -> Dict[str, Any]:
                 v3_candidates.append(cand)
         for v3_p in v3_candidates:
             lbl = v3_p.parent.name if v3_p.parent != phase0_dir else "social_v3"
-            loaded_v3 = _load_social_csv(v3_p, lbl)
+            loaded_v3 = _load_social_csv(v3_p, f"{lbl} (STFT Hard-Stop Ablation)")
             if loaded_v3 is not None:
                 social_v3_runs.append(loaded_v3)
 
@@ -415,7 +477,7 @@ def discover_and_summarize(phase0_dir: Path) -> Dict[str, Any]:
 
     # Track / Core Voice Shield decision logic
     g2_pass = gate2["status"] == "PASS"
-    v2_positive = social_v2.get("status") == "POSITIVE"
+    v2_positive = (social_v2.get("status") == "POSITIVE") or (social_targeted.get("status") == "POSITIVE")
     real_wa = gate3_channels.get("REAL_WHATSAPP")
     real_wa_pass = (real_wa is not None) and (real_wa["status"] == "PASS")
     g2_weak = gate2["status"] not in ("PENDING", "PASS")
@@ -451,6 +513,7 @@ def discover_and_summarize(phase0_dir: Path) -> Dict[str, Any]:
             "gate3_codec_audit_csvs": [str(p) for p in g3_audit_paths] if g3_audit_paths else "PENDING",
             "gate4_results_csv": str(g4_path) if g4_path else "PENDING",
             "social_v2_results_csv": str(social_v2_path) if social_v2_path else "PENDING",
+            "social_targeted_results_csv": str(social_targeted_path) if social_targeted_path else "PENDING",
             "social_v3_results_csvs": [r["path"] for r in social_v3_runs] if social_v3_runs else "PENDING",
             "phase0_report_md": str(rep_path) if rep_path else "PENDING",
         },
@@ -459,6 +522,7 @@ def discover_and_summarize(phase0_dir: Path) -> Dict[str, Any]:
         "gate3_channels": gate3_channels,
         "gate4": gate4,
         "social_v2": social_v2,
+        "social_targeted": social_targeted,
         "social_v3_runs": social_v3_runs,
     }
 
@@ -575,28 +639,53 @@ def render_evidence_pack_md(summary: Dict[str, Any]) -> str:
     )
 
     # -----------------------------------------------------------------------
-    # Section 1B: Social Media Multi-Platform & v2 vs. v3 Psychoacoustic Ablation
+    # Section 1B: Social Media Multi-Platform & Psychoacoustic Ablation
     # -----------------------------------------------------------------------
     sv2 = summary.get("social_v2", {"status": "PENDING"})
+    sv_tgt = summary.get("social_targeted", {"status": "PENDING"})
     sv3_runs = summary.get("social_v3_runs", [])
-    lines.extend(["## 1B. Social Media Multi-Platform & v2 vs. v3 Psychoacoustic Ablation", ""])
-    if sv2.get("status") == "PENDING" and not sv3_runs:
-        lines.extend(["- Status: `PENDING` (no `social_v2_results.csv` or `social_v3_results.csv` found).", ""])
-    else:
+    lines.extend(["## 1B. Social Media Multi-Platform & Psychoacoustic Ablation", ""])
+    all_social_runs = (
+        ([sv2] if sv2.get("status") != "PENDING" else [])
+        + ([sv_tgt] if sv_tgt.get("status") != "PENDING" else [])
+        + list(sv3_runs)
+    )
+    if not all_social_runs:
         lines.extend(
             [
-                "| Shield Run | Platform | `N` | Clean SNR (dB) | Aligned STOI | `sim_orig` | `sim_noise` | `sim_shield` | `drop_shield` | `net_adv_gain` |",
-                "| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+                "- Status: `PENDING` (no `social_v2_results.csv`, `social_targeted_results.csv`, or `social_v3_results.csv` found).",
+                "",
             ]
         )
-        all_social_runs = ([sv2] if sv2.get("status") != "PENDING" else []) + list(sv3_runs)
+    else:
+        for run in all_social_runs:
+            pair_note = (
+                f" | Decoy pairs: `{', '.join(run['target_pairings'])}`"
+                if run.get("target_pairings")
+                else ""
+            )
+            lines.append(
+                f"- **{run['label']}**: `{run.get('positive_ratio', 'N/A')} positive net_adv_gain` "
+                f"(Mean Net Gain=`{_fmt(run.get('overall_net_gain'), '+.4f')}`, "
+                f"Mean STOI=`{_fmt(run.get('overall_stoi'), '.4f')}`{pair_note})"
+            )
+        if sv_tgt.get("status") == "PENDING":
+            lines.append("- **social_targeted (Targeted Decoy)**: `PENDING` (`social_targeted_results.csv` not found)")
+        lines.extend(
+            [
+                "",
+                "| Shield Run | Platform | `N` | Pos Gain (`net_adv_gain > 0`) | Clean SNR (dB) | Aligned STOI | `sim_orig` | `sim_noise` | `sim_shield` | `drop_shield` | `net_adv_gain` |",
+                "| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+            ]
+        )
         for run in all_social_runs:
             for plat, pd in run.get("platforms", {}).items():
                 lines.append(
-                    f"| `{run['label']}` | `{plat}` | {pd['n']} | {_fmt(pd['avg_snr_db'], '.2f')} | "
-                    f"{_fmt(pd['avg_stoi'], '.4f')} | {_fmt(pd['avg_orig'], '.4f')} | "
-                    f"{_fmt(pd['avg_noise'], '.4f')} | {_fmt(pd['avg_shield'], '.4f')} | "
-                    f"{_fmt(pd['avg_drop'], '+.4f')} | {_fmt(pd['avg_net_gain'], '+.4f')} |"
+                    f"| `{run['label']}` | `{plat}` | {pd['n']} | `{pd.get('pos_ratio', 'N/A')}` | "
+                    f"{_fmt(pd['avg_snr_db'], '.2f')} | {_fmt(pd['avg_stoi'], '.4f')} | "
+                    f"{_fmt(pd['avg_orig'], '.4f')} | {_fmt(pd['avg_noise'], '.4f')} | "
+                    f"{_fmt(pd['avg_shield'], '.4f')} | {_fmt(pd['avg_drop'], '+.4f')} | "
+                    f"{_fmt(pd['avg_net_gain'], '+.4f')} |"
                 )
         lines.append("")
 
