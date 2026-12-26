@@ -1,113 +1,68 @@
-# vaxmedia-lab
+# VaxMedia Lab — Compression-Surviving Black-Box Voice Shield (Phase 0 Research & Evidence Repo)
 
-Speaker verification, black-box psychoacoustic voice shielding, real WhatsApp/Opus compression survival, and multi-tier adaptive purifier benchmarks.
+**Status:** `Phase 0 Validated & Locked — Dec 26, 2026` | **Black-Box Isolation:** `Strict (Zero F5-TTS / ECAPA-TDNN Gradients)` | **Equal-SNR Control:** `<= 0.0002 dB` | **Clean-Room App Build:** `Starts Jan 1, 2027`
 
-> Permanent engineering invariants (pinned `/content/vax_env` versions, `MPLBACKEND="Agg"`, Tesla T4 sequential VRAM teardown, zero white-box leakage, and honest reporting) are documented in [`AGENTS.md`](AGENTS.md).
+Zero-shot flow-matching voice cloners (`F5-TTS`) can turn a 5-second WhatsApp voice note or Instagram Reel into a high-similarity (`0.7578–0.8498` `ECAPA-TDNN`) Hindi/Hinglish voice scam, while real social-media codecs (`libopus 16 kbps`, `AAC 96/128 kbps + loudnorm`) strip traditional high-frequency adversarial shields instantly. **VaxMedia** places psychoacoustically gated perturbations directly inside the `300–3,400 Hz` vocal-formant band and optimizes them strictly against a black-box surrogate (`microsoft/wavlm-base-plus-sv` + 3-scale Log-Mel/formant loss) with **Hybrid Real-FFmpeg Codec BPDA** and lossless `-c:v copy` `.mp4` video remuxing. Across held-out `F5-TTS` + `ECAPA-TDNN` red-teaming, VaxMedia retains **`99.5%`** of its clone suppression through **real mobile WhatsApp forwarding** (`+0.1542` post-channel drop) and achieves **`12/12` positive net adversarial gains** over equal-SNR random noise across Clean, WhatsApp, Instagram, and YouTube in Distant-Speaker Targeted Decoy mode.
 
----
-
-## Phase 0 Gate 2 — Black-Box Voice Shield Benchmark (`WavLM` -> `F5-TTS` + `ECAPA-TDNN`)
-
-1-line Google Colab runner (mounts `/content/drive/MyDrive/vaxmedia_data`, verifies `/content/vax_env` pins, generates shielded + `<= 0.1 dB` equal-SNR noise controls, evaluates held-out `F5-TTS` & `ECAPA-TDNN`, and exports WhatsApp-ready WAVs to `/content/drive/MyDrive/vaxmedia_outputs/gate2/gate2_whatsapp_ready/`):
-
-```python
-from google.colab import drive; drive.mount("/content/drive"); get_ipython().system("(git -C /content/vaxmedia-lab pull || git clone https://github.com/Heet89/vaxmedia-lab.git /content/vaxmedia-lab) && cd /content/vaxmedia-lab && bash phase0/colab_setup.sh && /content/vax_env/bin/python phase0/gate2_shield_benchmark.py --input_dir /content/drive/MyDrive/vaxmedia_data --output_dir /content/drive/MyDrive/vaxmedia_outputs/gate2")
-```
+> **Judge & Hackathon Documentation Pack**
+> - **8-Slide Pitch Deck & 2-Min Demo Script:** [`docs/PITCH_DECK.md`](docs/PITCH_DECK.md)
+> - **8 Toughest Judge Q&A (Empirical Answers):** [`docs/JUDGE_QA.md`](docs/JUDGE_QA.md)
+> - **Jan 1, 2027 Fresh-Repo (`vaxmedia-app`) Blueprint:** [`docs/PHASE1_FRESH_REPO_BLUEPRINT.md`](docs/PHASE1_FRESH_REPO_BLUEPRINT.md)
+> - **Permanent Engineering & Pin Invariants:** [`AGENTS.md`](AGENTS.md)
 
 ---
 
-## Phase 0 Gate 3 — Real WhatsApp & Opus Compression Evaluation (`phase0/gate3_whatsapp_eval.py`)
+## System Architecture (Strict Black-Box Air-Gap)
 
-### Option A: Preliminary FFmpeg `libopus` (`16k` + `24k`) Simulation Quick Run
-Transcodes Gate 2 WAVs through real `libopus` VoIP (`16k`) and audio (`24k`) profiles, performs `ffprobe` codec audit + FFT cross-correlation lag alignment, and labels results strictly as `SIMULATED_OPUS_16K` / `SIMULATED_OPUS_24K` (`PRELIMINARY` verdict):
-
-```python
-from google.colab import drive; drive.mount("/content/drive"); get_ipython().system("(git -C /content/vaxmedia-lab pull || git clone https://github.com/Heet89/vaxmedia-lab.git /content/vaxmedia-lab) && cd /content/vaxmedia-lab && bash phase0/colab_setup.sh && /content/vax_env/bin/python phase0/gate3_whatsapp_eval.py --orig_dir /content/drive/MyDrive/vaxmedia_data --gate2_dir /content/drive/MyDrive/vaxmedia_outputs/gate2 --simulate_opus --output_dir /content/drive/MyDrive/vaxmedia_outputs/gate3_sim")
-```
-
-### Option B: Real WhatsApp-Forwarded Clips (`--wa_dir` + optional `--manifest`)
-Send the WAVs from `gate2/gate2_whatsapp_ready/` over real WhatsApp, upload the received `.ogg`/`.opus`/`.m4a` clips to `/content/drive/MyDrive/vaxmedia_whatsapp` (either named `<speaker>_shielded.ogg` / `<speaker>_noise_ctrl.ogg`, or mapped via a JSON/CSV `--manifest` so messy `WhatsApp Audio ...ogg` names never need manual renaming):
-
-```python
-from google.colab import drive; drive.mount("/content/drive"); get_ipython().system("(git -C /content/vaxmedia-lab pull || git clone https://github.com/Heet89/vaxmedia-lab.git /content/vaxmedia-lab) && cd /content/vaxmedia-lab && bash phase0/colab_setup.sh && /content/vax_env/bin/python phase0/gate3_whatsapp_eval.py --orig_dir /content/drive/MyDrive/vaxmedia_data --gate2_dir /content/drive/MyDrive/vaxmedia_outputs/gate2 --wa_dir /content/drive/MyDrive/vaxmedia_whatsapp --output_dir /content/drive/MyDrive/vaxmedia_outputs/gate3")
-```
-
-*(Append `--manifest /content/drive/MyDrive/vaxmedia_whatsapp/manifest.json` if using raw WhatsApp filenames, and `--threshold <EER_FLOAT>` if reporting calibrated Gate 1 Attack Success Rate %.)*
-
----
-
-## Phase 0 Gate 4 — 3-Tier Adaptive Purifier / Denoiser Survival Benchmark (`phase0/gate4_denoiser_eval.py`)
-
-Runs sequential adaptive purification (`ffmpeg_afftdn`, `noisereduce`, and `speechbrain/metricgan-plus-voicebank`) on Gate 2 shielded clips (or Gate 3 real WhatsApp clips), saves purified WAVs + `F5-TTS` clones to `gate4_audio/` for human listening audits, and reports exact `%` attack recovery & shield survival:
-
-```python
-from google.colab import drive; drive.mount("/content/drive"); get_ipython().system("(git -C /content/vaxmedia-lab pull || git clone https://github.com/Heet89/vaxmedia-lab.git /content/vaxmedia-lab) && cd /content/vaxmedia-lab && bash phase0/colab_setup.sh && /content/vax_env/bin/python phase0/gate4_denoiser_eval.py --orig_dir /content/drive/MyDrive/vaxmedia_data --shielded_dir /content/drive/MyDrive/vaxmedia_outputs/gate2/gate2_whatsapp_ready --gate_baseline_csv /content/drive/MyDrive/vaxmedia_outputs/gate2/gate2_results.csv --include_noise_ctrl --output_dir /content/drive/MyDrive/vaxmedia_outputs/gate4")
-```
-
-*(Optional flags: `--nr_stationary` for stationary spectral gating, `--purifiers ffmpeg_afftdn,noisereduce,metricgan_plus`, `--dry_run`.)*
-
----
-
-## Phase 0 Pivot-Proof Utilities (Calibration, WhatsApp Manifest Builder, & Scorecard)
-
-### 1. Gate 1 ECAPA-TDNN EER Threshold Calibration (`phase0/gate1_calibrate.py`)
-Computes `eer_threshold`, `roc_auc`, and `separation_gap` for `gate3_whatsapp_eval.py --threshold <val>` (prefers `<speaker>_ref.*` + `<speaker>_real.*` separate-utterance pairs; add `--allow_single_clip_split` only when calibrating on single clips per speaker):
-
-```python
-from google.colab import drive; drive.mount("/content/drive"); get_ipython().system("(git -C /content/vaxmedia-lab pull || git clone https://github.com/Heet89/vaxmedia-lab.git /content/vaxmedia-lab) && cd /content/vaxmedia-lab && bash phase0/colab_setup.sh && /content/vax_env/bin/python phase0/gate1_calibrate.py --input_dir /content/drive/MyDrive/vaxmedia_data --allow_single_clip_split --output_dir /content/drive/MyDrive/vaxmedia_outputs/gate1")
-```
-
-### 2. Zero-Typo WhatsApp Filename Manifest Builder & Validator (`phase0/prepare_wa_manifest.py`)
-Probes raw `WhatsApp Audio ...ogg` files without renaming, writes a `manifest_template.json`, and strictly validates edited mappings (`--validate` exits `1` if any `TODO_...` placeholder or missing file remains):
-
-```python
-from google.colab import drive; drive.mount("/content/drive"); get_ipython().system("cd /content/vaxmedia-lab && /content/vax_env/bin/python phase0/prepare_wa_manifest.py --wa_dir /content/drive/MyDrive/vaxmedia_whatsapp --speakers ap_real,jyot_real,raj_real --output_manifest /content/drive/MyDrive/vaxmedia_whatsapp/manifest_template.json")
-```
-
-*(After filling in `speaker` and `variant`, validate with `--validate` on the same command before passing `--manifest` to `gate3_whatsapp_eval.py`.)*
-
-### 3. Honest Cross-Gate Scorecard & Charts Generator (`phase0/generate_report.py`)
-Compiles `PHASE0_REPORT.md` + static PNG charts from whichever Gate 1–4 files exist so far (marking unexecuted gates `PENDING — NOT RUN YET` and strictly separating `REAL_WHATSAPP` vs `SIMULATED_OPUS`):
-
-```python
-from google.colab import drive; drive.mount("/content/drive"); get_ipython().system("cd /content/vaxmedia-lab && /content/vax_env/bin/python phase0/generate_report.py --gate1_json /content/drive/MyDrive/vaxmedia_outputs/gate1/gate1_threshold.json --gate2_csv /content/drive/MyDrive/vaxmedia_outputs/gate2/gate2_results.csv --gate3_csv /content/drive/MyDrive/vaxmedia_outputs/gate3/gate3_results.csv --gate3_audit_csv /content/drive/MyDrive/vaxmedia_outputs/gate3/gate3_codec_audit.csv --gate4_csv /content/drive/MyDrive/vaxmedia_outputs/gate4/gate4_results.csv --output_dir /content/drive/MyDrive/vaxmedia_outputs/report")
+```mermaid
+flowchart LR
+    A["Clean Voice (.ogg / .wav) or Creator Reel (.mp4 / .mov)"] --> B["Stage A: Black-Box Shield (WavLM-SV + 3-Scale Log-Mel + 300-3400 Hz RMS Gate)"]
+    B <--> C["Hybrid Real-FFmpeg BPDA (libopus 16k / AAC 96k-128k + loudnorm + xcorr STE)"]
+    B --> D["Protected 24 kHz WAV + Lossless Video Remux (-c:v copy -c:a aac 192k)"]
+    B --> E["Equal-SNR Pink Mid-Band Noise Control (<= 0.0002 dB Match)"]
+    D --> F["Stage B & C Held-Out Red-Team (F5TTS_v1_Base -> ECAPA-TDNN + STOI / SNR)"]
+    E --> F
+    F --> G["Gate 3 Real Mobile WhatsApp & Gate 4 Purifiers (afftdn / noisereduce / MetricGAN+)"]
 ```
 
 ---
 
-## Phase 0 Gate 1 — Google Colab Quick Runner (`ai4bharat/IndicF5` + ECAPA-TDNN)
+## Locked Phase 0 Empirical Scorecard (Verified Dec 26, 2026)
 
-Store your Hugging Face token in Colab Secrets as `HF_TOKEN` (after accepting the gated license at `https://huggingface.co/ai4bharat/IndicF5`), place your `.ogg` / `.wav` clips in `/content/drive/MyDrive/vaxmedia_data`, and run:
+**Dataset (`N=3` Real Clips):** `ap_real.ogg` (`15.89s`), `jyot_real.ogg` (`4.75s`), `raj_real.ogg` (`10.65s`).
+- **Held-Out `ECAPA-TDNN` Verifier Baseline:** Same-speaker split-half mean **`0.6755`** (`ap: 0.8086`, `jyot: 0.6502`, `raj: 0.5678`) vs. different-speaker impostor mean **`0.3201`** (separation gap `0.3555`; `jyot vs raj: 0.3083`).
+- **Held-Out `F5TTS_v1_Base` Unprotected Clone Baseline:** `ap: 0.8498`, `jyot: 0.7578`, `raj: 0.7696`.
+
+| Benchmark / Mode | Channel / Attack | Clone Drop (`sim_orig - sim_shield`) | `net_adv_gain` (vs. Equal-SNR Noise) | Aligned `STOI` / `SNR` | Empirical Verdict & Notes |
+| :--- | :--- | :---: | :---: | :---: | :--- |
+| **`social_shield_v2`** (`--eps 0.020`) | `Clean` | `+0.0811` | `+0.0580` | `0.9372` | **Validated Main Baseline** (`jyot` Clean `+0.1981`; mild hiss at `0.020`). |
+| **`social_shield_v2`** (`--eps 0.020`) | `WhatsApp_Opus_16k` | `+0.1826` | **`+0.1119`** | `0.9208` | Strongest on short/medium clips (`jyot` WA `+0.3307`). |
+| **`social_shield_v2`** (`--eps 0.020`) | `Instagram_AAC_96k` | `+0.1745` | **`+0.1771`** | `0.9092` | Peak social gain (`jyot` IG `+0.4029`); survives `-14 LUFS` `loudnorm`. |
+| **`social_shield_v2`** (`--eps 0.020`) | `YouTube_AAC_128k` | `+0.0913` | **`+0.0902`** | `0.9096` | Consistent survival across 48 kHz AAC + `loudnorm`. |
+| **`social_shield_targeted`** (`--lambda_target 1.0`) | All 4 Platforms (`3 x 4`) | Up to **`+0.40565`** (`jyot` WA) | **`12 / 12` Positive** (`+0.0023` to `+0.2725`) | `0.8876–0.9441` (`23.27–25.34 dB`) | **Distant-Speaker Decoy Mode:** `jyot` WA `sim_shield = 0.31651` (`< 0.3201` diff-speaker mean); lifts `15.89s` `ap` to `4/4` positive. |
+| **`social_shield_v3`** (STFT Harmonic Mask) | `--eps 0.020` & `--eps 0.045` | Insufficient transfer | `11/12` neg (`0.020`); `12/12` neg (`0.045`) | `0.9453–0.9961` (`23.63–26.13 dB`) | **HARD-STOP Ablation:** Zero hiss at `0.020`, but hiding strictly under harmonic peaks preserves `F5-TTS` Mel envelope. |
+| **Gate 3 (Real Mobile WhatsApp)** | Real Phone Forward (`REAL_WHATSAPP`) | **`+0.1542`** | Pending post-WA `noise_ctrl` re-run | `0.8397` | **`PASS` (`99.5%` protection retention)** after real mobile WhatsApp forwarding. |
+| **Gate 4 (3-Tier Purifier Attack)** | `ffmpeg_afftdn` / `MetricGAN+` / `noisereduce` | Survives `67.1%` / `76.4%` | `32.9%` / `23.6%` / `-243.8%` recovery | `0.9325` / `0.9052` | **`MODERATE PURIFIER RECOVERY (25%–50%)`** on `N=3` mean (`noisereduce` degraded cloner). |
+| **Judge Demo Kit (`jyot`, `6/6` READY)** | Unprotected -> Shield v2 -> Real WhatsApp | `0.7222` -> `0.5300` -> **`0.4561`** | Packaged in `demo_kit/` & `showcase.html` | Audition-ready | Offline 6-track HTML5 listening deck (`build_showcase_html.py`). |
+
+> **HONEST EMPIRICAL LIMITATIONS & THREAT BOUNDARIES**
+> 1. **Preliminary Cohort Size (`N=3`):** Current benchmarks cover 3 speakers (`4.75s–15.89s`); statistical claims carry a `PRELIMINARY (N < 10)` banner until expanded to `N >= 10` multi-accent speakers.
+> 2. **Long-Clip Dilution (`ap`, `15.89s`):** Utterance-level `WavLM` pooling weakens untargeted `v2` gradients on 15s+ clips; `social_shield_targeted.py` achieved `4/4` positive platforms on `ap` (`Clean +0.0057`, `WA +0.0035`, `IG +0.040`, `YT +0.0635`), though margins remain smaller than 5s clips.
+> 3. **Gate 3 `noise_ctrl` & Gate 1 EER Status:** Initial Gate 3 real-phone forwarding lacked post-WhatsApp `noise_ctrl` clips (`*_wat_noise_ctrl.mp4` are now forwarded/uploaded for differential re-run). Gate 1 EER calibration (`gate1_calibrate.py`) remains `PENDING` until 2 separate utterances (`_ref` + `_real`) per speaker are recorded.
+> 4. **Purifier Variance & Diffusion Boundary:** While 3-speaker mean purifier survival is `67.1%` (`ffmpeg_afftdn`) and `76.4%` (`metricgan_plus`), single-speaker `jyot` experienced `94.1%` (`ffmpeg_afftdn`) and `56.8%` (`metricgan_plus`) recovery. Heavy generative diffusion purifiers (`De-AntiFake`, `VocalBridge`) and historical unprotected uploads remain outside passive shield scope (addressed via Family Safe-Word defense-in-depth).
+
+---
+
+## Reproducible Phase 0 Runners (Google Colab T4 & Local CLI)
+
+### 1. Judge Audio Demo Kit & Offline HTML5 Showcase (`phase0/build_demo_kit.py` + `phase0/build_showcase_html.py`)
+Packages the 6 numbered listening tracks (`01_original.wav`..`06_shielded_v3_clean_ablation.wav`) and compiles a 100% offline dark-mode HTML5 Judge Showcase (`--embed_media` encodes WAVs and PNG charts into a single portable `.html` file):
 
 ```python
-from google.colab import drive, userdata; import os
-drive.mount("/content/drive")
-os.environ["HF_TOKEN"] = userdata.get("HF_TOKEN")  # or replace with "hf_..."
-!git -C /content/vaxmedia-lab pull || git clone https://github.com/Heet89/vaxmedia-lab.git /content/vaxmedia-lab
-!cd /content/vaxmedia-lab && bash phase0/colab_setup.sh && /content/vax_env/bin/python phase0/test_indic.py --input_dir /content/drive/MyDrive/vaxmedia_data --output_dir ./outputs
+from google.colab import drive; drive.mount("/content/drive"); get_ipython().system("(git -C /content/vaxmedia-lab pull || git clone https://github.com/Heet89/vaxmedia-lab.git /content/vaxmedia-lab) && cd /content/vaxmedia-lab && /content/vax_env/bin/python phase0/build_demo_kit.py --phase0_dir /content/drive/MyDrive/vaxmedia_outputs --output_dir /content/drive/MyDrive/vaxmedia_outputs/demo_kit && /content/vax_env/bin/python phase0/build_showcase_html.py --demo_kit_dir /content/drive/MyDrive/vaxmedia_outputs/demo_kit --report_dir /content/drive/MyDrive/vaxmedia_outputs/report --output_html /content/drive/MyDrive/vaxmedia_outputs/demo_kit/showcase.html --embed_media")
 ```
 
----
-
-## Local / General Benchmark (`run_test.py`)
-
-```bash
-pip install -r requirements.txt
-python run_test.py --backend f5tts
-```
-
----
-
-## Pre-Push Hygiene Audit & Judge Evidence Pack
-
-```bash
-python phase0/check_repo_hygiene.py --strict
-python phase0/build_evidence_pack.py --phase0_dir /content/drive/MyDrive/vaxmedia_outputs --output_dir /content/drive/MyDrive/vaxmedia_outputs/evidence_pack
-```
-
----
-
-## Social Shield v2 — Hybrid Real-Codec BPDA & Creator Video Remuxer (`phase0/social_shield_v2.py`)
+### 2. Social Shield v2 — Validated Main Baseline & Lossless `.mp4` Remuxer (`phase0/social_shield_v2.py`)
 
 ```python
 from google.colab import drive; drive.mount("/content/drive"); get_ipython().system("(git -C /content/vaxmedia-lab pull || git clone https://github.com/Heet89/vaxmedia-lab.git /content/vaxmedia-lab) && cd /content/vaxmedia-lab && bash phase0/colab_setup.sh && /content/vax_env/bin/python phase0/social_shield_v2.py --input_dir /content/drive/MyDrive/vaxmedia_data --profile all_social --eval_platforms --output_dir /content/drive/MyDrive/vaxmedia_outputs/social_v2")
@@ -117,9 +72,13 @@ from google.colab import drive; drive.mount("/content/drive"); get_ipython().sys
 /content/vax_env/bin/python phase0/social_shield_v2.py --input /content/drive/MyDrive/vaxmedia_data/reel.mp4 --profile instagram --output_dir /content/drive/MyDrive/vaxmedia_outputs/social_v2
 ```
 
----
+### 3. Social Shield Targeted — Distant-Speaker Decoy Mode (`phase0/social_shield_targeted.py`)
 
-## Social Shield v3 — STFT Harmonic Masking, 4s Chunk-Wise PGD & `afftdn`-BPDA (`phase0/social_shield_v3.py`)
+```python
+from google.colab import drive; drive.mount("/content/drive"); get_ipython().system("(git -C /content/vaxmedia-lab pull || git clone https://github.com/Heet89/vaxmedia-lab.git /content/vaxmedia-lab) && cd /content/vaxmedia-lab && bash phase0/colab_setup.sh && /content/vax_env/bin/python phase0/social_shield_targeted.py --input_dir /content/drive/MyDrive/vaxmedia_data --profile all_social --lambda_target 1.0 --eval_platforms --output_dir /content/drive/MyDrive/vaxmedia_outputs/social_targeted")
+```
+
+### 4. Social Shield v3 — STFT Harmonic Masking Hard-Stop Ablation (`phase0/social_shield_v3.py`)
 
 ```python
 from google.colab import drive; drive.mount("/content/drive"); get_ipython().system("(git -C /content/vaxmedia-lab pull || git clone https://github.com/Heet89/vaxmedia-lab.git /content/vaxmedia-lab) && cd /content/vaxmedia-lab && bash phase0/colab_setup.sh && /content/vax_env/bin/python phase0/social_shield_v3.py --input_dir /content/drive/MyDrive/vaxmedia_data --profile all_social --chunk_sec 4.0 --hop_sec 2.0 --eval_platforms --output_dir /content/drive/MyDrive/vaxmedia_outputs/social_v3")
@@ -127,16 +86,52 @@ from google.colab import drive; drive.mount("/content/drive"); get_ipython().sys
 
 ---
 
-## Social Shield Targeted — Distant-Speaker Attraction Push (`phase0/social_shield_targeted.py`)
+## Phase 0 Red-Team Gates (Gates 1 – 4)
+
+### Gate 1 — ECAPA-TDNN EER Calibration & Baseline Runners (`phase0/gate1_calibrate.py`, `phase0/test_indic.py`, `run_test.py`)
 
 ```python
-from google.colab import drive; drive.mount("/content/drive"); get_ipython().system("(git -C /content/vaxmedia-lab pull || git clone https://github.com/Heet89/vaxmedia-lab.git /content/vaxmedia-lab) && cd /content/vaxmedia-lab && bash phase0/colab_setup.sh && /content/vax_env/bin/python phase0/social_shield_targeted.py --input_dir /content/drive/MyDrive/vaxmedia_data --profile all_social --lambda_target 1.0 --eval_platforms --output_dir /content/drive/MyDrive/vaxmedia_outputs/social_targeted")
+from google.colab import drive; drive.mount("/content/drive"); get_ipython().system("(git -C /content/vaxmedia-lab pull || git clone https://github.com/Heet89/vaxmedia-lab.git /content/vaxmedia-lab) && cd /content/vaxmedia-lab && bash phase0/colab_setup.sh && /content/vax_env/bin/python phase0/gate1_calibrate.py --input_dir /content/drive/MyDrive/vaxmedia_data --allow_single_clip_split --output_dir /content/drive/MyDrive/vaxmedia_outputs/gate1")
+```
+
+```bash
+pip install -r requirements.txt
+python run_test.py --backend f5tts
+/content/vax_env/bin/python phase0/test_indic.py --input_dir /content/drive/MyDrive/vaxmedia_data --output_dir ./outputs
+```
+
+### Gate 2 — Direct Black-Box Voice Shield Benchmark (`phase0/gate2_shield_benchmark.py`)
+
+```python
+from google.colab import drive; drive.mount("/content/drive"); get_ipython().system("(git -C /content/vaxmedia-lab pull || git clone https://github.com/Heet89/vaxmedia-lab.git /content/vaxmedia-lab) && cd /content/vaxmedia-lab && bash phase0/colab_setup.sh && /content/vax_env/bin/python phase0/gate2_shield_benchmark.py --input_dir /content/drive/MyDrive/vaxmedia_data --output_dir /content/drive/MyDrive/vaxmedia_outputs/gate2")
+```
+
+### Gate 3 — Real WhatsApp & Opus Compression Evaluation (`phase0/prepare_wa_manifest.py` + `phase0/gate3_whatsapp_eval.py`)
+
+```python
+from google.colab import drive; drive.mount("/content/drive"); get_ipython().system("cd /content/vaxmedia-lab && /content/vax_env/bin/python phase0/prepare_wa_manifest.py --wa_dir /content/drive/MyDrive/vaxmedia_whatsapp --speakers ap_real,jyot_real,raj_real --output_manifest /content/drive/MyDrive/vaxmedia_whatsapp/manifest_template.json")
+```
+
+```python
+from google.colab import drive; drive.mount("/content/drive"); get_ipython().system("(git -C /content/vaxmedia-lab pull || git clone https://github.com/Heet89/vaxmedia-lab.git /content/vaxmedia-lab) && cd /content/vaxmedia-lab && bash phase0/colab_setup.sh && /content/vax_env/bin/python phase0/gate3_whatsapp_eval.py --orig_dir /content/drive/MyDrive/vaxmedia_data --gate2_dir /content/drive/MyDrive/vaxmedia_outputs/gate2 --simulate_opus --output_dir /content/drive/MyDrive/vaxmedia_outputs/gate3_sim")
+```
+
+```python
+from google.colab import drive; drive.mount("/content/drive"); get_ipython().system("(git -C /content/vaxmedia-lab pull || git clone https://github.com/Heet89/vaxmedia-lab.git /content/vaxmedia-lab) && cd /content/vaxmedia-lab && bash phase0/colab_setup.sh && /content/vax_env/bin/python phase0/gate3_whatsapp_eval.py --orig_dir /content/drive/MyDrive/vaxmedia_data --gate2_dir /content/drive/MyDrive/vaxmedia_outputs/gate2 --wa_dir /content/drive/MyDrive/vaxmedia_whatsapp --output_dir /content/drive/MyDrive/vaxmedia_outputs/gate3_eval")
+```
+
+### Gate 4 — 3-Tier Adaptive Purifier / Denoiser Survival (`phase0/gate4_denoiser_eval.py`)
+
+```python
+from google.colab import drive; drive.mount("/content/drive"); get_ipython().system("(git -C /content/vaxmedia-lab pull || git clone https://github.com/Heet89/vaxmedia-lab.git /content/vaxmedia-lab) && cd /content/vaxmedia-lab && bash phase0/colab_setup.sh && /content/vax_env/bin/python phase0/gate4_denoiser_eval.py --orig_dir /content/drive/MyDrive/vaxmedia_data --shielded_dir /content/drive/MyDrive/vaxmedia_outputs/gate2/gate2_whatsapp_ready --gate_baseline_csv /content/drive/MyDrive/vaxmedia_outputs/gate2/gate2_results.csv --include_noise_ctrl --output_dir /content/drive/MyDrive/vaxmedia_outputs/gate4")
 ```
 
 ---
 
-## Judge-Ready Audio Demo Kit (`phase0/build_demo_kit.py`)
+## Automated Reporting, Evidence Pack & Strict Repo Hygiene (`phase0/generate_report.py`, `phase0/build_evidence_pack.py`, `phase0/check_repo_hygiene.py`)
 
-```python
-from google.colab import drive; drive.mount("/content/drive"); get_ipython().system("(git -C /content/vaxmedia-lab pull || git clone https://github.com/Heet89/vaxmedia-lab.git /content/vaxmedia-lab) && cd /content/vaxmedia-lab && /content/vax_env/bin/python phase0/build_demo_kit.py --phase0_dir /content/drive/MyDrive/vaxmedia_outputs --output_dir /content/drive/MyDrive/vaxmedia_outputs/demo_kit")
+```bash
+/content/vax_env/bin/python phase0/generate_report.py --phase0_dir /content/drive/MyDrive/vaxmedia_outputs --output_dir /content/drive/MyDrive/vaxmedia_outputs/report
+/content/vax_env/bin/python phase0/build_evidence_pack.py --phase0_dir /content/drive/MyDrive/vaxmedia_outputs --output_dir /content/drive/MyDrive/vaxmedia_outputs/evidence_pack
+python phase0/check_repo_hygiene.py --strict
 ```
