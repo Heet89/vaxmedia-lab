@@ -171,40 +171,75 @@ def discover_and_summarize(phase0_dir: Path) -> Dict[str, Any]:
                 "avg_snr_db": avg_snr,
             }
 
-    # --- Gate 3 (Strictly Partitioned by channel_source; prioritize gate3_eval/ & gate3/ over gate3_sim/) ---
-    g3_paths = _find_all(
-        phase0_dir,
-        [
-            "gate3_eval/gate3_results.csv",
-            "gate3/gate3_results.csv",
-            "gate3_results.csv",
-            "gate3_sim/gate3_results.csv",
-        ],
-    )
-    g3_audit_paths = _find_all(
-        phase0_dir,
-        [
-            "gate3_eval/gate3_codec_audit.csv",
-            "gate3/gate3_codec_audit.csv",
-            "gate3_codec_audit.csv",
-            "gate3_sim/gate3_codec_audit.csv",
-        ],
-    )
+    # --- Gate 3 (Single-Run Selection: NEVER mix rows across different gate3*/ folders) ---
+    def _select_single_gate3_run(base_dir: Path) -> Tuple[Optional[Path], Optional[Path]]:
+        if not base_dir.exists():
+            return None, None
+        real_cands = [
+            base_dir / "gate3_eval" / "gate3_results.csv",
+            base_dir / "gate3" / "gate3_results.csv",
+            base_dir / "gate3_results.csv",
+        ]
+        sim_cand = base_dir / "gate3_sim" / "gate3_results.csv"
+
+        scored_real: List[Tuple[int, int, float, Path]] = []
+        scored_other: List[Tuple[int, float, Path]] = []
+
+        for cand in real_cands:
+            if not cand.is_file():
+                continue
+            with cand.open("r", encoding="utf-8", newline="") as f:
+                c_rows = [r for r in csv.DictReader(f) if _to_float(r.get("sim_post_channel")) is not None]
+            if not c_rows:
+                continue
+            real_rows = [r for r in c_rows if str(r.get("channel_source", "")).strip().upper() == "REAL_WHATSAPP"]
+            t_rows = real_rows if real_rows else c_rows
+            has_noise = any(
+                str(r.get("variant", "")).strip().lower() == "noise_ctrl"
+                or _to_float(r.get("net_gain_vs_noise")) is not None
+                for r in t_rows
+            )
+            mtime = os.path.getmtime(cand)
+            if real_rows:
+                scored_real.append((1, 1 if has_noise else 0, mtime, cand))
+            else:
+                scored_other.append((1 if has_noise else 0, mtime, cand))
+
+        chosen: Optional[Path] = None
+        if scored_real:
+            scored_real.sort(key=lambda x: (x[0], x[1], x[2]), reverse=True)
+            chosen = scored_real[0][3]
+        else:
+            if sim_cand.is_file():
+                with sim_cand.open("r", encoding="utf-8", newline="") as f:
+                    s_rows = [r for r in csv.DictReader(f) if _to_float(r.get("sim_post_channel")) is not None]
+                if s_rows:
+                    has_s_noise = any(
+                        str(r.get("variant", "")).strip().lower() == "noise_ctrl"
+                        or _to_float(r.get("net_gain_vs_noise")) is not None
+                        for r in s_rows
+                    )
+                    scored_other.append((1 if has_s_noise else 0, os.path.getmtime(sim_cand), sim_cand))
+            if scored_other:
+                scored_other.sort(key=lambda x: (x[0], x[1]), reverse=True)
+                chosen = scored_other[0][2]
+
+        if chosen is None:
+            return None, None
+        audit_sib = chosen.parent / "gate3_codec_audit.csv"
+        return chosen, (audit_sib if audit_sib.is_file() else None)
+
+    selected_g3_csv, selected_g3_audit = _select_single_gate3_run(phase0_dir)
+    g3_paths = [selected_g3_csv] if selected_g3_csv is not None else []
+    g3_audit_paths = [selected_g3_audit] if selected_g3_audit is not None else []
 
     by_channel_rows: Dict[str, List[Dict[str, str]]] = {}
-    seen_g3_keys: set[tuple[str, str, str]] = set()
-    for p in g3_paths:
-        with p.open("r", encoding="utf-8") as f:
+    if selected_g3_csv is not None:
+        with selected_g3_csv.open("r", encoding="utf-8", newline="") as f:
             for r in csv.DictReader(f):
                 if _to_float(r.get("sim_post_channel")) is None:
                     continue
                 ch = str(r.get("channel_source", "UNKNOWN")).strip()
-                spk_k = str(r.get("speaker", "")).strip()
-                var_k = str(r.get("variant", "shielded")).strip() or "shielded"
-                dedup_k = (ch, spk_k, var_k)
-                if dedup_k in seen_g3_keys:
-                    continue
-                seen_g3_keys.add(dedup_k)
                 by_channel_rows.setdefault(ch, []).append(r)
 
     gate3_channels: Dict[str, Dict[str, Any]] = {}
@@ -405,8 +440,33 @@ def discover_and_summarize(phase0_dir: Path) -> Dict[str, Any]:
             pur_summary: Dict[str, Dict[str, Any]] = {}
             worst_pur: Optional[str] = None
             worst_rec: Optional[float] = None
+            worst_single_pur: Optional[str] = None
+            worst_single_spk: Optional[str] = None
+            worst_single_rec: Optional[float] = None
+
             for pur, p_rows in by_pur.items():
-                rec = _mean([_to_float(r.get("recovery_pct")) for r in p_rows])
+                valid_pairs: List[Tuple[str, float]] = []
+                for r in p_rows:
+                    rv = _to_float(r.get("recovery_pct"))
+                    if rv is not None:
+                        valid_pairs.append((str(r.get("speaker", "?")).strip() or "?", rv))
+
+                n_total = len(p_rows)
+                n_valid = len(valid_pairs)
+                clamped_vals = [min(100.0, max(0.0, rv)) for _, rv in valid_pairs]
+                clamped_rec = (sum(clamped_vals) / n_valid) if n_valid > 0 else None
+                clamped_surv = (100.0 - clamped_rec) if clamped_rec is not None else None
+
+                if valid_pairs:
+                    w_spk, w_rec = max(valid_pairs, key=lambda x: x[1])
+                    if worst_single_rec is None or w_rec > worst_single_rec:
+                        worst_single_rec = w_rec
+                        worst_single_spk = w_spk
+                        worst_single_pur = pur
+                else:
+                    w_spk, w_rec = None, None
+
+                rec = _mean([rv for _, rv in valid_pairs])
                 surv = _mean([_to_float(r.get("shield_survival_pct")) for r in p_rows])
                 pdrop = _mean([_to_float(r.get("post_purifier_drop")) for r in p_rows])
                 stoi = _mean([_to_float(r.get("purified_stoi_vs_orig")) for r in p_rows])
@@ -414,9 +474,15 @@ def discover_and_summarize(phase0_dir: Path) -> Dict[str, Any]:
                     worst_rec = rec
                     worst_pur = pur
                 pur_summary[pur] = {
-                    "n_clips": len(p_rows),
+                    "n_clips": n_total,
+                    "n_valid": n_valid,
+                    "valid_ratio": f"{n_valid}/{n_total}",
                     "avg_recovery_pct": rec,
                     "avg_survival_pct": surv,
+                    "clamped_recovery_pct": clamped_rec,
+                    "clamped_survival_pct": clamped_surv,
+                    "worst_case_recovery_pct": w_rec,
+                    "worst_case_speaker": w_spk,
                     "avg_post_purifier_drop": pdrop,
                     "avg_purified_stoi": stoi,
                 }
@@ -426,15 +492,21 @@ def discover_and_summarize(phase0_dir: Path) -> Dict[str, Any]:
             elif worst_rec >= 50.0:
                 g4_status = "VULNERABLE_TO_PURIFIER"
                 caveats.append(
-                    f"Gate 4 adaptive purifier `{worst_pur}` recovered `{worst_rec:.1f}%` (>=50%) of speaker similarity."
+                    f"Gate 4 adaptive purifier `{worst_pur}` recovered `{worst_rec:.1f}%` (>=50%) mean speaker similarity."
                 )
-            elif worst_rec >= 25.0:
+            elif worst_rec >= 25.0 or (worst_single_rec is not None and worst_single_rec >= 50.0):
                 g4_status = "MODERATE_PURIFIER_RECOVERY"
                 caveats.append(
-                    f"Gate 4 adaptive purifier `{worst_pur}` partially recovered `{worst_rec:.1f}%` of speaker similarity."
+                    f"Gate 4 adaptive purifier `{worst_pur}` partially recovered `{worst_rec:.1f}%` mean speaker similarity."
                 )
             else:
                 g4_status = "ROBUST_TO_TESTED_DENOISERS"
+
+            if worst_single_rec is not None and worst_single_rec >= 50.0:
+                caveats.append(
+                    f"Gate 4 worst-case single-clip vulnerability: `{worst_single_spk}` under `{worst_single_pur}` "
+                    f"reached `{worst_single_rec:.1f}%` recovery (`{max(0.0, 100.0 - worst_single_rec):.1f}%` clamped survival)."
+                )
 
             gate4 = {
                 "status": g4_status,
@@ -442,6 +514,9 @@ def discover_and_summarize(phase0_dir: Path) -> Dict[str, Any]:
                 "num_speakers": n_spk,
                 "worst_purifier": worst_pur,
                 "worst_recovery_pct": worst_rec,
+                "worst_single_purifier": worst_single_pur,
+                "worst_single_speaker": worst_single_spk,
+                "worst_single_recovery_pct": worst_single_rec,
                 "purifiers": pur_summary,
             }
 
@@ -621,10 +696,20 @@ def render_evidence_pack_md(summary: Dict[str, Any]) -> str:
     if g4["status"] == "PENDING":
         lines.append("| **Gate 4** (`gate4_results.csv`) | 3-Tier Purifiers | — | — | `PENDING` | Not executed yet |")
     else:
-        g4_caveat = "Preliminary (`N<10`)" if g4["num_speakers"] < 10 else "3-tier adaptive purifier audit"
+        g4_caveat = (
+            f"Worst clip `{g4['worst_single_speaker']}: {_fmt(g4['worst_single_recovery_pct'], '.1f', '%')}` (`{g4['worst_single_purifier']}`)"
+            if g4.get("worst_single_recovery_pct") is not None
+            else ("Preliminary (`N<10`)" if g4["num_speakers"] < 10 else "3-tier adaptive purifier audit")
+        )
+        w_pur_d = g4["purifiers"].get(g4["worst_purifier"] or "", {})
+        clamped_note = (
+            f", Clamped=`{_fmt(w_pur_d.get('clamped_recovery_pct'), '.1f', '%')}` (`{w_pur_d.get('valid_ratio', 'N/A')}` valid)"
+            if w_pur_d
+            else ""
+        )
         g4_meas = (
-            f"Worst Purifier=`{g4['worst_purifier'] or 'N/A'}` "
-            f"(Recovery=`{_fmt(g4['worst_recovery_pct'], '.1f', '%')}` across `{len(g4['purifiers'])}` tiers)"
+            f"Worst Mean Purifier=`{g4['worst_purifier'] or 'N/A'}` "
+            f"(Raw Mean=`{_fmt(g4['worst_recovery_pct'], '.1f', '%')}`{clamped_note})"
         )
         lines.append(
             f"| **Gate 4** (`gate4_results.csv`) | `afftdn` / `noisereduce` / `MetricGAN+` | "
@@ -712,10 +797,12 @@ def render_evidence_pack_md(summary: Dict[str, Any]) -> str:
     # Section 3: Honest Q&A Prep for Judges
     # -----------------------------------------------------------------------
     g4_qa_line = (
-        f"In our loaded Gate 4 benchmark (`N={g4['num_speakers']}`), the strongest tested purifier "
-        f"(`{g4['worst_purifier']}`) achieved `{_fmt(g4['worst_recovery_pct'], '.1f', '%')}` speaker-similarity recovery."
+        f"In our loaded Gate 4 benchmark (`N={g4['num_speakers']}`), the strongest tested purifier by mean recovery "
+        f"(`{g4['worst_purifier']}`) achieved `{_fmt(g4['worst_recovery_pct'], '.1f', '%')}` raw mean recovery, "
+        f"while worst-case single-clip recovery reached `{_fmt(g4.get('worst_single_recovery_pct'), '.1f', '%')}` "
+        f"(speaker `{g4.get('worst_single_speaker')}` under `{g4.get('worst_single_purifier')}`)."
         if g4["status"] != "PENDING"
-        else "Gate 4 (`gate4_denoiser_eval.py`) is currently `PENDING`; once executed on Colab T4, we report the exact `%` recovery across `ffmpeg_afftdn`, `noisereduce`, and `speechbrain/metricgan-plus-voicebank`."
+        else "Gate 4 (`gate4_denoiser_eval.py`) is currently `PENDING`; once executed on Colab T4, we report raw mean, clamped `[0,100%]`, and worst-case single-clip `%` recovery across `ffmpeg_afftdn`, `noisereduce`, and `speechbrain/metricgan-plus-voicebank`."
     )
 
     lines.extend(

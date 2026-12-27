@@ -330,11 +330,35 @@ def load_gate4(csv_path: Optional[Path]) -> Dict[str, Any]:
     by_purifier: Dict[str, Dict[str, Any]] = {}
     worst_purifier: Optional[str] = None
     worst_recovery: Optional[float] = None
+    worst_single_purifier: Optional[str] = None
+    worst_single_speaker: Optional[str] = None
+    worst_single_recovery: Optional[float] = None
 
     for pur, p_rows in by_pur_raw.items():
+        valid_rec_pairs: List[Tuple[str, float]] = []
+        for r in p_rows:
+            rv = _to_float(r.get("recovery_pct"))
+            if rv is not None:
+                valid_rec_pairs.append((str(r.get("speaker", "?")).strip() or "?", rv))
+
+        n_total = len(p_rows)
+        n_valid = len(valid_rec_pairs)
+        clamped_recs = [min(100.0, max(0.0, rv)) for _, rv in valid_rec_pairs]
+        avg_clamped_rec = (sum(clamped_recs) / n_valid) if n_valid > 0 else None
+        avg_clamped_surv = (100.0 - avg_clamped_rec) if avg_clamped_rec is not None else None
+
+        if valid_rec_pairs:
+            w_spk, w_rec = max(valid_rec_pairs, key=lambda x: x[1])
+            if worst_single_recovery is None or w_rec > worst_single_recovery:
+                worst_single_recovery = w_rec
+                worst_single_speaker = w_spk
+                worst_single_purifier = pur
+        else:
+            w_spk, w_rec = None, None
+
         avg_pur_sim = _mean([_to_float(r.get("sim_purified_clone")) for r in p_rows])
         avg_post_drop = _mean([_to_float(r.get("post_purifier_drop")) for r in p_rows])
-        avg_rec = _mean([_to_float(r.get("recovery_pct")) for r in p_rows])
+        avg_rec = _mean([rv for _, rv in valid_rec_pairs])
         avg_surv = _mean([_to_float(r.get("shield_survival_pct")) for r in p_rows])
         avg_stoi = _mean([_to_float(r.get("purified_stoi_vs_orig")) for r in p_rows])
         avg_snr = _mean([_to_float(r.get("purified_snr_vs_orig_db")) for r in p_rows])
@@ -346,24 +370,35 @@ def load_gate4(csv_path: Optional[Path]) -> Dict[str, Any]:
 
         by_purifier[pur] = {
             "purifier": pur,
-            "n_clips": len(p_rows),
+            "n_clips": n_total,
+            "n_valid": n_valid,
+            "valid_ratio": f"{n_valid}/{n_total}",
             "avg_purified_sim": avg_pur_sim,
             "avg_post_drop": avg_post_drop,
             "avg_recovery_pct": avg_rec,
             "avg_survival_pct": avg_surv,
+            "clamped_recovery_pct": avg_clamped_rec,
+            "clamped_survival_pct": avg_clamped_surv,
+            "worst_case_recovery_pct": w_rec,
+            "worst_case_speaker": w_spk,
             "avg_stoi": avg_stoi,
             "avg_snr": avg_snr,
             "avg_lag_ms": avg_lag,
         }
 
+    worst_note = (
+        f"; worst clip {worst_single_speaker}={worst_single_recovery:.1f}% on {worst_single_purifier}"
+        if worst_single_recovery is not None
+        else ""
+    )
     if worst_recovery is None:
         verdict = "EVALUATED (BASE DROP < 0.05)"
     elif worst_recovery >= 50.0:
-        verdict = f"VULNERABLE ({worst_purifier}: {worst_recovery:.1f}% recovery)"
-    elif worst_recovery >= 25.0:
-        verdict = f"MODERATE RECOVERY ({worst_purifier}: {worst_recovery:.1f}% recovery)"
+        verdict = f"VULNERABLE ({worst_purifier}: {worst_recovery:.1f}% mean{worst_note})"
+    elif worst_recovery >= 25.0 or (worst_single_recovery is not None and worst_single_recovery >= 50.0):
+        verdict = f"MODERATE RECOVERY ({worst_purifier}: {worst_recovery:.1f}% mean{worst_note})"
     else:
-        verdict = f"ROBUST (<25% recovery; max={worst_recovery:.1f}%)"
+        verdict = f"ROBUST (<25% recovery; max mean={worst_recovery:.1f}%{worst_note})"
 
     return {
         "available": True,
@@ -375,6 +410,9 @@ def load_gate4(csv_path: Optional[Path]) -> Dict[str, Any]:
         "by_purifier": by_purifier,
         "worst_purifier": worst_purifier,
         "worst_recovery_pct": worst_recovery,
+        "worst_single_purifier": worst_single_purifier,
+        "worst_single_speaker": worst_single_speaker,
+        "worst_single_recovery_pct": worst_single_recovery,
         "verdict": verdict,
     }
 
@@ -442,12 +480,70 @@ def load_social_shield_csv(csv_path: Optional[Path], label: str) -> Dict[str, An
     }
 
 
+def _select_best_gate3_results_csv(root: Path) -> Optional[Path]:
+    """
+    Pick the single best Gate 3 results CSV under `root`:
+      1. Real-WhatsApp candidates (`gate3_eval/`, `gate3/`, root) beat simulated (`gate3_sim/`).
+      2. Runs with `noise_ctrl` rows (or valid `net_gain_vs_noise`) beat runs without `noise_ctrl`.
+      3. Tie-breaker: newest file modification time (`os.path.getmtime`).
+    """
+    real_cands = [
+        root / "gate3_eval" / "gate3_results.csv",
+        root / "gate3" / "gate3_results.csv",
+        root / "gate3_results.csv",
+    ]
+    sim_cand = root / "gate3_sim" / "gate3_results.csv"
+
+    scored_real: List[Tuple[int, int, float, Path]] = []
+    scored_other: List[Tuple[int, float, Path]] = []
+
+    for cand in real_cands:
+        if not cand.is_file():
+            continue
+        with cand.open("r", encoding="utf-8", newline="") as f:
+            rows = [r for r in csv.DictReader(f) if _to_float(r.get("sim_post_channel")) is not None]
+        if not rows:
+            continue
+        real_rows = [r for r in rows if str(r.get("channel_source", "")).strip().upper() == "REAL_WHATSAPP"]
+        target_rows = real_rows if real_rows else rows
+        has_noise = any(
+            str(r.get("variant", "")).strip().lower() == "noise_ctrl"
+            or _to_float(r.get("net_gain_vs_noise")) is not None
+            for r in target_rows
+        )
+        mtime = os.path.getmtime(cand)
+        if real_rows:
+            scored_real.append((1, 1 if has_noise else 0, mtime, cand))
+        else:
+            scored_other.append((1 if has_noise else 0, mtime, cand))
+
+    if scored_real:
+        scored_real.sort(key=lambda x: (x[0], x[1], x[2]), reverse=True)
+        return scored_real[0][3]
+
+    if sim_cand.is_file():
+        with sim_cand.open("r", encoding="utf-8", newline="") as f:
+            sim_rows = [r for r in csv.DictReader(f) if _to_float(r.get("sim_post_channel")) is not None]
+        if sim_rows:
+            has_sim_noise = any(
+                str(r.get("variant", "")).strip().lower() == "noise_ctrl"
+                or _to_float(r.get("net_gain_vs_noise")) is not None
+                for r in sim_rows
+            )
+            scored_other.append((1 if has_sim_noise else 0, os.path.getmtime(sim_cand), sim_cand))
+
+    if scored_other:
+        scored_other.sort(key=lambda x: (x[0], x[1]), reverse=True)
+        return scored_other[0][2]
+    return None
+
+
 def resolve_gate3_fallback_path(
     explicit_csv: Optional[Path],
     phase0_dir: Optional[Path],
     filename: str,
 ) -> Optional[Path]:
-    """Resolve gate3_results.csv / gate3_codec_audit.csv prioritizing gate3_eval/ and gate3/ over gate3_sim/."""
+    """Resolve gate3_results.csv / gate3_codec_audit.csv from the single best Gate 3 run (has_noise_ctrl > newest mtime)."""
     if explicit_csv is not None and explicit_csv.exists():
         return explicit_csv
 
@@ -459,6 +555,13 @@ def resolve_gate3_fallback_path(
         search_roots.append(explicit_csv.parent)
 
     for root in search_roots:
+        best_res = _select_best_gate3_results_csv(root)
+        if best_res is not None:
+            if filename == "gate3_results.csv":
+                return best_res
+            sibling = best_res.parent / filename
+            if sibling.is_file():
+                return sibling
         for rel in (f"gate3_eval/{filename}", f"gate3/{filename}", filename, f"gate3_sim/{filename}"):
             cand = root / rel
             if cand.is_file():
@@ -856,10 +959,15 @@ def build_markdown_report(
         lines.append(f"| **Gate 3** | WhatsApp / Opus Channel Survival | — | — | `{PENDING_STR}` |")
 
     if g4.get("available"):
+        w_clip_str = (
+            f", Worst Clip=`{g4['worst_single_speaker']} {_fmt(g4['worst_single_recovery_pct'], '.1f', '%')}` (`{g4['worst_single_purifier']}`)"
+            if g4.get("worst_single_recovery_pct") is not None
+            else ""
+        )
         g4_metric = (
             f"Purifiers=`{len(g4['by_purifier'])}`, "
-            f"Max Recovery=`{_fmt(g4['worst_recovery_pct'], '.1f', '%')}` "
-            f"(`{g4['worst_purifier'] or 'N/A'}`)"
+            f"Max Mean Recovery=`{_fmt(g4['worst_recovery_pct'], '.1f', '%')}` "
+            f"(`{g4['worst_purifier'] or 'N/A'}`){w_clip_str}"
         )
         lines.append(
             f"| **Gate 4** | 3-Tier Adaptive Purifier Attack | {g4['num_speakers']} | {g4_metric} | **{g4['verdict']}** |"
@@ -962,17 +1070,23 @@ def build_markdown_report(
         lines.extend(
             [
                 f"- **Speakers Evaluated**: `N={g4['num_speakers']}` (`{', '.join(g4['speakers'])}`).",
+                "- **Metric Accounting Note**: `Raw Mean Recovery %` preserves unclamped CSV ratios (where purifier speech distortion can yield negative values), while `Clamped [0,100%]` and `Worst-Case Clip` prevent negative recovery on one speaker from masking high recovery on another.",
                 "",
-                "| Purifier | Clips | Avg `sim_purified_clone` | Avg Post-Purifier Drop | Avg Attack Recovery % | Avg Shield Survival % | Purified STOI | Purified SNR (dB) | Avg Lag (ms) |",
-                "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+                "| Purifier | Valid / Total Clips | Avg `sim_purified_clone` | Avg Post-Purifier Drop | Raw Mean Recovery % | Clamped `[0,100%]` Recovery % | Clamped Survival % | Worst-Case Clip Recovery | Purified STOI | Purified SNR (dB) |",
+                "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
             ]
         )
         for pur, pd in g4["by_purifier"].items():
+            worst_cell = (
+                f"`{pd['worst_case_speaker']}: {_fmt(pd['worst_case_recovery_pct'], '.1f', '%')}`"
+                if pd.get("worst_case_recovery_pct") is not None
+                else "N/A"
+            )
             lines.append(
-                f"| `{pur}` | {pd['n_clips']} | {_fmt(pd['avg_purified_sim'], '.4f')} | "
+                f"| `{pur}` | `{pd['valid_ratio']}` | {_fmt(pd['avg_purified_sim'], '.4f')} | "
                 f"{_fmt(pd['avg_post_drop'], '+.4f')} | {_fmt(pd['avg_recovery_pct'], '.1f', '%')} | "
-                f"{_fmt(pd['avg_survival_pct'], '.1f', '%')} | {_fmt(pd['avg_stoi'], '.4f')} | "
-                f"{_fmt(pd['avg_snr'], '.2f')} | {_fmt(pd['avg_lag_ms'], '.2f')} |"
+                f"{_fmt(pd['clamped_recovery_pct'], '.1f', '%')} | {_fmt(pd['clamped_survival_pct'], '.1f', '%')} | "
+                f"{worst_cell} | {_fmt(pd['avg_stoi'], '.4f')} | {_fmt(pd['avg_snr'], '.2f')} |"
             )
         lines.append("")
 
@@ -1052,11 +1166,18 @@ def build_markdown_report(
                     f"**Lossy Codec Attenuation (`{ch_name}`)**: Post-channel clone drop fell to "
                     f"`{_fmt(ch_d['avg_post_drop'], '+.4f')}` (retention `{_fmt(ch_d['avg_retention_pct'], '.1f', '%')}`)."
                 )
-    if g4.get("available") and g4.get("worst_recovery_pct") is not None and g4["worst_recovery_pct"] >= 25.0:
-        limitations.append(
-            f"**Adaptive Purifier Recovery**: `{g4['worst_purifier']}` restored "
-            f"`{g4['worst_recovery_pct']:.1f}%` of the shield's speaker-similarity suppression."
-        )
+    if g4.get("available"):
+        if g4.get("worst_recovery_pct") is not None and g4["worst_recovery_pct"] >= 25.0:
+            limitations.append(
+                f"**Adaptive Purifier Mean Recovery**: `{g4['worst_purifier']}` restored an average of "
+                f"`{g4['worst_recovery_pct']:.1f}%` of speaker-similarity suppression."
+            )
+        if g4.get("worst_single_recovery_pct") is not None and g4["worst_single_recovery_pct"] >= 50.0:
+            limitations.append(
+                f"**Single-Speaker Purifier Vulnerability (`{g4['worst_single_speaker']}`)**: Worst-case clip under "
+                f"`{g4['worst_single_purifier']}` reached `{g4['worst_single_recovery_pct']:.1f}%` recovery "
+                f"(`{max(0.0, 100.0 - g4['worst_single_recovery_pct']):.1f}%` clamped survival)."
+            )
     for g_label, g_obj in (("Gate 1", g1), ("Gate 2", g2), ("Gate 3", g3), ("Gate 4", g4)):
         if not g_obj.get("available"):
             limitations.append(f"**Incomplete Gate Coverage**: `{g_label}` is `{PENDING_STR}`.")
@@ -1231,13 +1352,31 @@ def main() -> int:
                 inferred_root = p_arg.parent.parent
                 break
 
+    def _resolve_optional_phase0_file(explicit_p: Optional[Path], rel_cands: Tuple[str, ...]) -> Optional[Path]:
+        if explicit_p is not None or args.phase0_dir is None or not args.phase0_dir.exists():
+            return explicit_p
+        for rel in rel_cands:
+            cand = args.phase0_dir / rel
+            if cand.is_file():
+                return cand
+        return None
+
+    g1_json_resolved = _resolve_optional_phase0_file(
+        args.gate1_json, ("gate1/gate1_threshold.json", "gate1_threshold.json")
+    )
+    g2_csv_resolved = _resolve_optional_phase0_file(
+        args.gate2_csv, ("gate2/gate2_results.csv", "gate2_results.csv")
+    )
     g3_csv_resolved = resolve_gate3_fallback_path(args.gate3_csv, inferred_root, "gate3_results.csv")
     g3_audit_resolved = resolve_gate3_fallback_path(args.gate3_audit_csv, inferred_root, "gate3_codec_audit.csv")
+    g4_csv_resolved = _resolve_optional_phase0_file(
+        args.gate4_csv, ("gate4/gate4_results.csv", "gate4_results.csv")
+    )
 
-    g1 = load_gate1(args.gate1_json)
-    g2 = load_gate2(args.gate2_csv)
+    g1 = load_gate1(g1_json_resolved)
+    g2 = load_gate2(g2_csv_resolved)
     g3 = load_gate3(g3_csv_resolved, g3_audit_resolved)
-    g4 = load_gate4(args.gate4_csv)
+    g4 = load_gate4(g4_csv_resolved)
     sv2, sv_targeted, sv3_runs = discover_social_ablations(
         inferred_root, args.social_v2_csv, args.social_v3_csv, args.social_targeted_csv
     )

@@ -111,6 +111,79 @@ def _read_csv_rows(path: Optional[Path]) -> List[Dict[str, str]]:
         return list(csv.DictReader(f))
 
 
+def _select_best_gate3_csv(raw_path: Optional[str], fallback_roots: List[Path]) -> Optional[Path]:
+    """
+    Select the SINGLE best Gate 3 CSV across candidate folders without cross-run mixing:
+      1. Real-WhatsApp CSVs (`gate3_eval/`, `gate3/`, root) beat simulated (`gate3_sim/`).
+      2. Runs containing `noise_ctrl` rows (or valid `net_gain_vs_noise`) beat runs without `noise_ctrl`.
+      3. Tie-breaker: newest file modification time (`os.path.getmtime`).
+    """
+    seen: set[Path] = set()
+    real_cands: List[Path] = []
+    sim_cands: List[Path] = []
+
+    if raw_path:
+        p = Path(raw_path)
+        if p.is_file():
+            seen.add(p.resolve())
+            if p.parent.name == "gate3_sim":
+                sim_cands.append(p)
+            else:
+                real_cands.append(p)
+
+    for root in fallback_roots:
+        if not root.exists():
+            continue
+        for rel in ("gate3_eval/gate3_results.csv", "gate3/gate3_results.csv", "gate3_results.csv"):
+            cand = root / rel
+            if cand.is_file() and cand.resolve() not in seen:
+                seen.add(cand.resolve())
+                real_cands.append(cand)
+        sim_c = root / "gate3_sim" / "gate3_results.csv"
+        if sim_c.is_file() and sim_c.resolve() not in seen:
+            seen.add(sim_c.resolve())
+            sim_cands.append(sim_c)
+
+    scored_real: List[Tuple[int, int, float, Path]] = []
+    scored_other: List[Tuple[int, float, Path]] = []
+
+    for cand in real_cands:
+        rows = [r for r in _read_csv_rows(cand) if _safe_float(r.get("sim_post_channel")) is not None]
+        if not rows:
+            continue
+        real_rows = [r for r in rows if str(r.get("channel_source", "")).strip().upper() == "REAL_WHATSAPP"]
+        t_rows = real_rows if real_rows else rows
+        has_noise = any(
+            str(r.get("variant", "")).strip().lower() == "noise_ctrl"
+            or _safe_float(r.get("net_gain_vs_noise")) is not None
+            for r in t_rows
+        )
+        mtime = os.path.getmtime(cand)
+        if real_rows:
+            scored_real.append((1, 1 if has_noise else 0, mtime, cand))
+        else:
+            scored_other.append((1 if has_noise else 0, mtime, cand))
+
+    if scored_real:
+        scored_real.sort(key=lambda x: (x[0], x[1], x[2]), reverse=True)
+        return scored_real[0][3]
+
+    for sim_c in sim_cands:
+        s_rows = [r for r in _read_csv_rows(sim_c) if _safe_float(r.get("sim_post_channel")) is not None]
+        if s_rows:
+            has_s_noise = any(
+                str(r.get("variant", "")).strip().lower() == "noise_ctrl"
+                or _safe_float(r.get("net_gain_vs_noise")) is not None
+                for r in s_rows
+            )
+            scored_other.append((1 if has_s_noise else 0, os.path.getmtime(sim_c), sim_c))
+
+    if scored_other:
+        scored_other.sort(key=lambda x: (x[0], x[1]), reverse=True)
+        return scored_other[0][2]
+    return None
+
+
 def _resolve_existing_path(raw_path: Optional[str], fallback_roots: List[Path], rel_candidates: List[str]) -> Optional[Path]:
     if raw_path:
         p = Path(raw_path)
@@ -156,16 +229,7 @@ def compute_dynamic_kpis(manifest: Dict[str, Any], demo_kit_dir: Path) -> Dict[s
         roots,
         ["social_targeted/social_targeted_results.csv", "social_targeted_results.csv"],
     )
-    g3_csv = _resolve_existing_path(
-        discovered.get("gate3_csv"),
-        roots,
-        [
-            "gate3_eval/gate3_results.csv",
-            "gate3/gate3_results.csv",
-            "gate3_results.csv",
-            "gate3_sim/gate3_results.csv",
-        ],
-    )
+    g3_csv = _select_best_gate3_csv(discovered.get("gate3_csv"), roots)
     g4_csv = _resolve_existing_path(
         discovered.get("gate4_csv"),
         roots,
@@ -265,28 +329,52 @@ def compute_dynamic_kpis(manifest: Dict[str, Any], demo_kit_dir: Path) -> Dict[s
         low_sub = "Await held-out ECAPA clone scores"
         low_state = "pending"
 
-    # 4. Avg Denoiser Survival (Gate 4)
-    g4_rows = [
+    # 4. Denoiser Survival (Gate 4 — Honest Mean + Clamped [0,100%] + Worst-Case Clip)
+    g4_all_shielded = [
         r
         for r in _read_csv_rows(g4_csv)
         if str(r.get("variant", "shielded")).strip().lower() == "shielded"
-        and _safe_float(r.get("shield_survival_pct")) is not None
     ]
-    if g4_rows:
-        by_pur: Dict[str, List[float]] = {}
-        for r in g4_rows:
-            pur = str(r.get("purifier", "unknown")).strip()
-            sv = _safe_float(r.get("shield_survival_pct"))
-            if sv is not None:
-                by_pur.setdefault(pur, []).append(sv)
-        pur_means = {p: (sum(vs) / len(vs)) for p, vs in by_pur.items() if vs}
-        # Focus range on active positive-recovery enhancers (0..100% survival) when available
-        bounded = [v for v in pur_means.values() if 0.0 <= v <= 100.0]
-        target_vals = bounded if bounded else list(pur_means.values())
-        lo_s, hi_s = min(target_vals), max(target_vals)
-        surv_val = f"{lo_s:.1f}%" if abs(hi_s - lo_s) < 0.05 else f"{lo_s:.1f}%–{hi_s:.1f}%"
-        surv_sub = f"Across {len(pur_means)} purifier tier(s) ({', '.join(sorted(pur_means.keys()))})"
-        surv_state = "ok" if lo_s >= 50.0 else "warn"
+    g4_valid: List[Tuple[str, str, float]] = []
+    for r in g4_all_shielded:
+        pur = str(r.get("purifier", "unknown")).strip() or "unknown"
+        spk = str(r.get("speaker", "?")).strip() or "?"
+        rec_v = _safe_float(r.get("recovery_pct"))
+        if rec_v is None:
+            sv_v = _safe_float(r.get("shield_survival_pct"))
+            if sv_v is not None:
+                rec_v = 100.0 - sv_v
+        if rec_v is not None:
+            g4_valid.append((pur, spk, rec_v))
+
+    if g4_valid:
+        n_total_g4 = len(g4_all_shielded)
+        n_valid_g4 = len(g4_valid)
+        by_pur_rec: Dict[str, List[float]] = {}
+        for pur, _, rec_v in g4_valid:
+            by_pur_rec.setdefault(pur, []).append(rec_v)
+
+        # Find strongest attacker purifier by raw mean recovery
+        worst_pur_name, worst_pur_recs = max(
+            by_pur_rec.items(),
+            key=lambda kv: sum(kv[1]) / len(kv[1]),
+        )
+        worst_pur_raw_rec = sum(worst_pur_recs) / len(worst_pur_recs)
+        worst_pur_raw_surv = 100.0 - worst_pur_raw_rec
+        worst_pur_clamped_rec = sum(min(100.0, max(0.0, v)) for v in worst_pur_recs) / len(worst_pur_recs)
+        worst_pur_clamped_surv = 100.0 - worst_pur_clamped_rec
+
+        # Global worst single-clip recovery across all purifiers
+        w_pur_clip, w_spk_clip, w_rec_clip = max(g4_valid, key=lambda x: x[2])
+        w_surv_clip = max(0.0, 100.0 - min(100.0, max(0.0, w_rec_clip)))
+
+        surv_val = f"Mean {worst_pur_raw_surv:.1f}% | Worst {w_surv_clip:.1f}%"
+        surv_sub = (
+            f"Worst clip: {w_spk_clip} {w_rec_clip:.1f}% recovery ({w_pur_clip}) | "
+            f"Clamped {worst_pur_clamped_surv:.1f}% ({n_valid_g4}/{n_total_g4} valid)"
+        )
+        # Never show optimistic green if any single clip lost >=50% protection or mean survival <75%
+        surv_state = "ok" if (w_rec_clip < 50.0 and worst_pur_clamped_surv >= 75.0) else "warn"
     else:
         surv_val = "PENDING"
         surv_sub = "Await gate4_results.csv purifier audit"
@@ -307,7 +395,7 @@ def compute_dynamic_kpis(manifest: Dict[str, Any], demo_kit_dir: Path) -> Dict[s
             "state": low_state,
         },
         "denoiser_survival": {
-            "title": "Avg Denoiser Survival",
+            "title": "Denoiser Survival (Mean vs. Worst)",
             "value": surv_val,
             "sub": surv_sub,
             "state": surv_state,
@@ -781,10 +869,38 @@ def run_dry_run() -> int:
             )
 
         with (p0 / "gate4" / "gate4_results.csv").open("w", newline="", encoding="utf-8") as f:
-            w = csv.DictWriter(f, fieldnames=["speaker", "variant", "purifier", "shield_survival_pct"])
+            w = csv.DictWriter(
+                f,
+                fieldnames=["speaker", "variant", "purifier", "recovery_pct", "shield_survival_pct"],
+            )
             w.writeheader()
-            w.writerow({"speaker": "jyot", "variant": "shielded", "purifier": "ffmpeg_afftdn", "shield_survival_pct": "67.1"})
-            w.writerow({"speaker": "jyot", "variant": "shielded", "purifier": "metricgan_plus", "shield_survival_pct": "76.4"})
+            w.writerow(
+                {
+                    "speaker": "jyot",
+                    "variant": "shielded",
+                    "purifier": "ffmpeg_afftdn",
+                    "recovery_pct": "94.1",
+                    "shield_survival_pct": "5.9",
+                }
+            )
+            w.writerow(
+                {
+                    "speaker": "raj",
+                    "variant": "shielded",
+                    "purifier": "ffmpeg_afftdn",
+                    "recovery_pct": "-28.3",
+                    "shield_survival_pct": "128.3",
+                }
+            )
+            w.writerow(
+                {
+                    "speaker": "ap",
+                    "variant": "shielded",
+                    "purifier": "ffmpeg_afftdn",
+                    "recovery_pct": "",
+                    "shield_survival_pct": "",
+                }
+            )
 
         (dk / "01_original.wav").write_bytes(tiny_wav)
         (dk / "04_clone_from_shielded_v2.wav").write_bytes(tiny_wav)
@@ -837,7 +953,9 @@ def run_dry_run() -> int:
         txt_rel = out_rel.read_text(encoding="utf-8")
         assert txt_rel.startswith("<!DOCTYPE html>"), "Missing HTML5 doctype"
         assert '<audio controls preload="metadata" src="01_original.wav">' in txt_rel
-        assert "99.5%" in txt_rel and "1/1 Positive" in txt_rel and "0.3165" in txt_rel and "67.1%–76.4%" in txt_rel
+        assert "99.5%" in txt_rel and "1/1 Positive" in txt_rel and "0.3165" in txt_rel
+        assert "Mean 67.1% | Worst 5.9%" in txt_rel and "jyot 94.1% recovery" in txt_rel
+        assert "2/3 valid" in txt_rel
         assert "PENDING — Audio artifact not present" in txt_rel
 
         out_emb = build_showcase(

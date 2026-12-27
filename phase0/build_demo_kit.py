@@ -91,18 +91,88 @@ def _find_first_file(candidates: List[Path]) -> Optional[Path]:
     return None
 
 
-def _find_first_glob(base_dir: Path, patterns: List[str]) -> Optional[Path]:
+def _find_first_glob(
+    base_dir: Path,
+    patterns: List[str],
+    forbidden_substrings: Tuple[str, ...] = (),
+) -> Optional[Path]:
     if not base_dir.exists() or not base_dir.is_dir():
         return None
+    low_forbidden = tuple(s.lower() for s in forbidden_substrings)
     for pat in patterns:
-        matches = sorted(p for p in base_dir.glob(pat) if p.is_file())
+        matches = sorted(
+            p
+            for p in base_dir.glob(pat)
+            if p.is_file() and not any(bad in p.name.lower() for bad in low_forbidden)
+        )
         if matches:
             return matches[0]
     return None
 
 
+def select_best_gate3_csv(phase0_dir: Path) -> Optional[Path]:
+    """
+    Select the SINGLE best Gate 3 results CSV without mixing rows across folders:
+      1. Real-WhatsApp candidates (`gate3_eval/`, `gate3/`, root) beat simulated (`gate3_sim/`).
+      2. Among real-WhatsApp candidates, runs containing `noise_ctrl` rows (or valid
+         `net_gain_vs_noise`) beat runs without `noise_ctrl`.
+      3. Tie-breaker: newest file modification time (`os.path.getmtime`).
+    """
+    if not phase0_dir.exists():
+        return None
+
+    real_candidates = [
+        phase0_dir / "gate3_eval" / "gate3_results.csv",
+        phase0_dir / "gate3" / "gate3_results.csv",
+        phase0_dir / "gate3_results.csv",
+    ]
+    sim_candidate = phase0_dir / "gate3_sim" / "gate3_results.csv"
+
+    scored_real: List[Tuple[int, int, float, Path]] = []
+    scored_other: List[Tuple[int, float, Path]] = []
+
+    for cand in real_candidates:
+        if not cand.is_file():
+            continue
+        rows = [r for r in _read_csv(cand) if _safe_float(r.get("sim_post_channel")) is not None]
+        if not rows:
+            continue
+        real_rows = [r for r in rows if (r.get("channel_source") or "").strip().upper() == "REAL_WHATSAPP"]
+        target_rows = real_rows if real_rows else rows
+        has_noise = any(
+            (r.get("variant") or "").strip().lower() == "noise_ctrl"
+            or _safe_float(r.get("net_gain_vs_noise")) is not None
+            for r in target_rows
+        )
+        mtime = os.path.getmtime(cand)
+        if real_rows:
+            scored_real.append((1, 1 if has_noise else 0, mtime, cand))
+        else:
+            scored_other.append((1 if has_noise else 0, mtime, cand))
+
+    if scored_real:
+        scored_real.sort(key=lambda x: (x[0], x[1], x[2]), reverse=True)
+        return scored_real[0][3]
+
+    if sim_candidate.is_file():
+        sim_rows = [r for r in _read_csv(sim_candidate) if _safe_float(r.get("sim_post_channel")) is not None]
+        if sim_rows:
+            has_sim_noise = any(
+                (r.get("variant") or "").strip().lower() == "noise_ctrl"
+                or _safe_float(r.get("net_gain_vs_noise")) is not None
+                for r in sim_rows
+            )
+            scored_other.append((1 if has_sim_noise else 0, os.path.getmtime(sim_candidate), sim_candidate))
+
+    if scored_other:
+        scored_other.sort(key=lambda x: (x[0], x[1]), reverse=True)
+        return scored_other[0][2]
+
+    return _find_first_file(real_candidates + [sim_candidate])
+
+
 def discover_phase0_csvs(phase0_dir: Path) -> Dict[str, Optional[Path]]:
-    """Locate real Phase 0 CSVs, prioritizing real WhatsApp `gate3_eval/` & `gate3/` over `gate3_sim/`."""
+    """Locate real Phase 0 CSVs using single-run Gate 3 selection (has_noise_ctrl > newest mtime)."""
     social_v2_csv = _find_first_file(
         [
             phase0_dir / "social_v2" / "social_v2_results.csv",
@@ -110,14 +180,7 @@ def discover_phase0_csvs(phase0_dir: Path) -> Dict[str, Optional[Path]]:
         ]
     )
 
-    gate3_csv = _find_first_file(
-        [
-            phase0_dir / "gate3_eval" / "gate3_results.csv",
-            phase0_dir / "gate3" / "gate3_results.csv",
-            phase0_dir / "gate3_results.csv",
-            phase0_dir / "gate3_sim" / "gate3_results.csv",
-        ]
-    )
+    gate3_csv = select_best_gate3_csv(phase0_dir)
 
     gate4_csv = _find_first_file(
         [
@@ -268,11 +331,18 @@ def _speaker_metrics_from_csvs(
     return m
 
 
-def discover_speaker_clips(phase0_dir: Path, speaker: str) -> Dict[str, Optional[Path]]:
-    """Locate the 6 numbered demo clips across real Phase 0 output folders."""
+def discover_speaker_clips(
+    phase0_dir: Path,
+    speaker: str,
+    selected_gate3_csv: Optional[Path] = None,
+) -> Dict[str, Optional[Path]]:
+    """Locate the 6 numbered demo clips, aligning `gate3_audio/` strictly to the selected Gate 3 run."""
     sv2_dir = phase0_dir / "social_v2"
     sv2_clones = sv2_dir / "platform_clones"
-    g3_dir = (phase0_dir / "gate3_eval") if (phase0_dir / "gate3_eval").exists() else (phase0_dir / "gate3")
+    if selected_gate3_csv is not None and selected_gate3_csv.exists():
+        g3_dir = selected_gate3_csv.parent
+    else:
+        g3_dir = (phase0_dir / "gate3_eval") if (phase0_dir / "gate3_eval").exists() else (phase0_dir / "gate3")
     g3_audio = g3_dir / "gate3_audio"
     g2_dir = phase0_dir / "gate2"
 
@@ -304,9 +374,28 @@ def discover_speaker_clips(phase0_dir: Path, speaker: str) -> Dict[str, Optional
         or _find_first_glob(sv2_clones, [f"{speaker}*_shielded_WhatsApp_Opus_16k_clone.wav"])
         or _find_first_glob(sv2_clones, [f"{speaker}*_shielded_*_clone.wav"])
     )
+    track05_forbidden = ("pre_wa", "noise_ctrl", "noisectrl", "_orig_")
     clip_05 = (
-        _find_first_glob(g3_audio, [f"{speaker}*_wa_shielded*_clone.wav", f"{speaker}*_wa_*shield*_clone.wav"])
-        or _find_first_glob(g3_audio, [f"*{speaker}*wa*clone.wav"])
+        _find_first_glob(
+            g3_audio,
+            [
+                f"{speaker}_shielded_real_whatsapp_*_clone.wav",
+                f"{speaker}*real_whatsapp*shield*_clone.wav",
+                f"{speaker}*whatsapp*shield*_clone.wav",
+                f"{speaker}*_wa_shielded*_clone.wav",
+                f"{speaker}*_wa_*shield*_clone.wav",
+            ],
+            forbidden_substrings=track05_forbidden,
+        )
+        or _find_first_glob(
+            g3_audio,
+            [
+                f"*{speaker}*real_whatsapp*clone.wav",
+                f"*{speaker}*whatsapp*clone.wav",
+                f"*{speaker}*wa*clone.wav",
+            ],
+            forbidden_substrings=track05_forbidden,
+        )
     )
     clip_06 = None
     for d in sv3_dirs:
@@ -357,7 +446,7 @@ def build_demo_kit(phase0_dir: Path, output_dir: Path, requested_speaker: Option
         return manifest
 
     metrics = _speaker_metrics_from_csvs(speaker, v2_rows, g3_rows, g4_rows, v3_rows)
-    clips = discover_speaker_clips(phase0_dir, speaker)
+    clips = discover_speaker_clips(phase0_dir, speaker, selected_gate3_csv=csvs["gate3_csv"])
 
     v2c = metrics["v2_clean"] or {}
     g3w = metrics["g3_real_wa"] or {}
@@ -612,13 +701,15 @@ def run_dry_run() -> int:
                 }
             )
 
-        # Place 5 of 6 synthetic WAV stubs (leave 06_shielded_v3_clean_ablation.wav intentionally missing -> PENDING)
+        # Place 5 of 6 synthetic WAV stubs + decoys (`pre_wa` & `noise_ctrl`) that Track 05 MUST reject
         stub_files = [
             p0 / "social_v2" / "jyot_real_orig.wav",
             p0 / "social_v2" / "jyot_real_shielded.wav",
             p0 / "social_v2" / "platform_clones" / "jyot_real_orig_Clean_clone.wav",
             p0 / "social_v2" / "platform_clones" / "jyot_real_shielded_Clean_clone.wav",
-            p0 / "gate3_eval" / "gate3_audio" / "jyot_real_wa_shielded_clone.wav",
+            p0 / "gate3_eval" / "gate3_audio" / "jyot_pre_wa_shield_clone.wav",
+            p0 / "gate3_eval" / "gate3_audio" / "jyot_noise_ctrl_real_whatsapp_3_clone.wav",
+            p0 / "gate3_eval" / "gate3_audio" / "jyot_shielded_real_whatsapp_2_clone.wav",
         ]
         for sf in stub_files:
             sf.write_bytes(b"RIFF____WAVEfmt ")
@@ -628,6 +719,10 @@ def run_dry_run() -> int:
         assert manifest["ready_tracks"] == 5, f"Expected 5 READY tracks, got {manifest['ready_tracks']}"
         assert (out / "01_original.wav").exists()
         assert (out / "05_clone_after_real_whatsapp.wav").exists()
+        t05_src = str(manifest["tracks"][4]["source_path"] or "")
+        assert t05_src.endswith("jyot_shielded_real_whatsapp_2_clone.wav"), (
+            f"Track 05 selected wrong file: {t05_src}"
+        )
         assert not (out / "06_shielded_v3_clean_ablation.wav").exists()
         playlist_txt = (out / "DEMO_PLAYLIST.md").read_text(encoding="utf-8")
         assert "**READY**" in playlist_txt and "**PENDING**" in playlist_txt
