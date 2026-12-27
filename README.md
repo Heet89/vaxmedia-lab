@@ -1,8 +1,8 @@
 # VaxMedia Lab — Compression-Surviving Black-Box Voice Shield (Phase 0 Research & Evidence Repo)
 
-**Status:** `Phase 0 Validated & Locked — Dec 26, 2026` | **Black-Box Isolation:** `Strict (Zero F5-TTS / ECAPA-TDNN Gradients)` | **Equal-SNR Control:** `<= 0.0002 dB` | **Clean-Room App Build:** `Starts Jan 1, 2027`
+**Status:** `Phase 0 Validated & Locked — Dec 27, 2026` | **Black-Box Isolation:** `Strict (Zero F5-TTS / ECAPA-TDNN Gradients)` | **Equal-SNR Control:** `<= 0.0002 dB` | **Clean-Room App Build:** `Starts Jan 1, 2027`
 
-Zero-shot flow-matching voice cloners (`F5-TTS`) can turn a 5-second WhatsApp voice note or Instagram Reel into a high-similarity (`0.7578–0.8498` `ECAPA-TDNN`) voice clone for emergency family/creator impersonation scams (a rapidly growing threat across Hindi/Hinglish and Indian-English channels), while real social-media codecs (`libopus 16 kbps`, `AAC 96/128 kbps + loudnorm`) strip traditional high-frequency adversarial shields instantly. **VaxMedia** places psychoacoustically gated perturbations directly inside the `300–3,400 Hz` vocal-formant band and optimizes them strictly against a black-box surrogate (`microsoft/wavlm-base-plus-sv` + 3-scale Log-Mel/formant loss) with **Hybrid Real-FFmpeg Codec BPDA** and `-c:v copy` `.mp4` video stream remuxing ( evaluated in Phase 0 against held-out `F5TTS_v1_Base` on Indian-accented English speech). Across held-out `F5-TTS` + `ECAPA-TDNN` red-teaming, VaxMedia retains **`99.5%`** of its pre-channel similarity drop through **real mobile WhatsApp forwarding** (`+0.1542` post-channel drop) and achieves **`12/12` positive net adversarial gains** over equal-SNR random noise across Clean, WhatsApp, Instagram, and YouTube in Distant-Speaker Targeted Decoy mode.
+Zero-shot flow-matching voice cloners (`F5-TTS`) can turn a 5-second WhatsApp voice note or Instagram Reel into a high-similarity (`0.7578–0.8498` `ECAPA-TDNN`) voice clone for emergency family/creator impersonation scams (a rapidly growing threat across Hindi/Hinglish and Indian-English channels), while real social-media codecs (`libopus 16 kbps`, `AAC 96/128 kbps + loudnorm`) strip traditional high-frequency adversarial shields instantly. **VaxMedia** places psychoacoustically gated perturbations directly inside the `300–3,400 Hz` vocal-formant band and optimizes them strictly against a black-box surrogate (`microsoft/wavlm-base-plus-sv` + 3-scale Log-Mel/formant loss) with **Hybrid Real-FFmpeg Codec BPDA** and `-c:v copy` `.mp4` video stream remuxing (evaluated in Phase 0 against held-out `F5TTS_v1_Base` on Indian-accented English speech). Across held-out `F5-TTS` + `ECAPA-TDNN` red-teaming, VaxMedia beats real post-WhatsApp Equal-SNR noise controls across **`3/3` speakers (`mean net_gain_vs_noise = +0.0811`)** after **real mobile WhatsApp forwarding** (`ap: +0.02925`, `jyot: +0.15053`, `raj: +0.06359`) and achieves **`12/12` positive net adversarial gains** across Clean, WhatsApp, Instagram, and YouTube in Distant-Speaker Targeted Decoy mode.
 
 > **Judge & Hackathon Documentation Pack**
 > - **8-Slide Pitch Deck & 2-Min Demo Script:** [`docs/PITCH_DECK.md`](docs/PITCH_DECK.md)
@@ -27,7 +27,7 @@ flowchart LR
 
 ---
 
-## Locked Phase 0 Empirical Scorecard (Verified Dec 26, 2026)
+## Locked Phase 0 Empirical Scorecard (Verified Dec 26–27, 2026)
 
 **Dataset (`N=3` Real Clips):** `ap_real.ogg` (`15.89s`), `jyot_real.ogg` (`4.75s`), `raj_real.ogg` (`10.65s`).
 - **Held-Out `ECAPA-TDNN` Verifier Baseline:** Same-speaker split-half mean **`0.6755`** (`ap: 0.8086`, `jyot: 0.6502`, `raj: 0.5678`) vs. different-speaker impostor mean **`0.3201`** (separation gap `0.3555`; `jyot vs raj: 0.3083`).
@@ -41,7 +41,7 @@ flowchart LR
 | **`social_shield_v2`** (`--eps 0.020`) | `YouTube_AAC_128k` | `+0.0913` | **`+0.0902`** | `0.9096` | Consistent survival across 48 kHz AAC + `loudnorm`. |
 | **`social_shield_targeted`** (`--lambda_target 1.0`) | All 4 Platforms (`3 x 4`) | Up to **`+0.40565`** (`jyot` WA) | **`12 / 12` Positive** (`+0.0023` to `+0.2725`) | `0.8876–0.9441` (`23.27–25.34 dB`) | **Distant-Speaker Decoy Mode:** `jyot` WA `sim_shield = 0.31651` (`< 0.3201` diff-speaker mean); lifts `15.89s` `ap` to `4/4` positive. |
 | **`social_shield_v3`** (STFT Harmonic Mask) | `--eps 0.020` & `--eps 0.045` | Insufficient transfer | `11/12` neg (`0.020`); `12/12` neg (`0.045`) | `0.9453–0.9961` (`23.63–26.13 dB`) | **HARD-STOP Ablation:** Zero hiss at `0.020`, but hiding strictly under harmonic peaks preserves `F5-TTS` Mel envelope. |
-| **Gate 3 (Real Mobile WhatsApp)** | Real Phone Forward (`REAL_WHATSAPP`) | **`+0.1542`** | Pending post-WA `noise_ctrl` re-run | `0.8397` | **`PASS` (`99.5%` protection retention)** after real mobile WhatsApp forwarding. |
+| **Gate 3 (Real Mobile WhatsApp — 6-File Dec 27 Run)** | Real Phone Forward (`shielded` vs. `noise_ctrl`) | Initial 3-file drop `+0.1542` (`99.5%` ret); Dec 27 ret: `ap 99.5%`, `jyot 52.3%`, `raj` *(verify from `gate3_eval/gate3_results.csv`)* | **`+0.0811` Mean (`3 / 3` Positive)** (`ap +0.02925`, `jyot +0.15053`, `raj +0.06359`) | Shield STOI: `ap 0.8495`, `jyot 0.7870`, `raj 0.8827` (vs. `noise_ctrl`: `0.8803`, `0.8015`, `0.9150`) | **`PASS` vs. Real Post-WA Noise Control (`3/3` positive)**; note stochastic retention variance (`jyot 52.3%` vs. earlier `99.5%`). |
 | **Gate 4 (3-Tier Purifier Attack)** | `ffmpeg_afftdn` / `MetricGAN+` / `noisereduce` | Mean survival `67.1%` / `76.4%` (**Worst `jyot`: `5.9%` / `43.2%`**) | Mean `32.9%` / `23.6%` (**Worst `jyot`: `94.1%` / `56.8%`**) | `0.9325` / `0.9052` | **`MODERATE PURIFIER RECOVERY`** on `N=3` mean, **high single-clip vulnerability on `jyot` (`94.1%` `afftdn`)**; `noisereduce` `-243.8%` is unclamped denominator leverage from speech distortion. |
 | **Judge Demo Kit (`jyot`, `6/6` READY)** | Unprotected -> Shield v2 -> Real WhatsApp | `0.7222` -> `0.5300` -> **`0.4561`** | Packaged in `demo_kit/` & `showcase.html` | Audition-ready | Offline 6-track HTML5 deck (`build_showcase_html.py`). Note `0.5300`/`0.4561` remain `> 0.3201` diff-speaker mean (`Targeted` WA reached `0.31651`). |
 
@@ -50,7 +50,7 @@ flowchart LR
 > 2. **Clone-Failure Proof Requires Calibrated EER & Human Listening:** While `Targeted` WhatsApp pushed `jyot` to `0.31651` (below the `0.3201` different-speaker mean), `v2` Clean (`0.5300`) and post-WhatsApp (`0.4561`) remain above `0.3201`. Unbiased Gate 1 EER calibration (`_ref` + `_real` separate utterances), **Clone Rejection Rate (%)**, and blind human listening checks are required next to conclusively quantify clone failure.
 > 3. **Long-Clip Dilution (`ap`, `15.89s`):** Utterance-level `WavLM` pooling weakens untargeted `v2` gradients on 15s+ clips; `social_shield_targeted.py` achieved `4/4` positive platforms on `ap` (`Clean +0.0057`, `WA +0.0035`, `IG +0.040`, `YT +0.0635`), though margins remain small.
 > 4. **Purifier Worst-Case (`jyot` `94.1%`) & Diffusion Boundary:** Single-speaker `jyot` experienced **`94.1%` (`ffmpeg_afftdn`)** and **`56.8%` (`metricgan_plus`)** similarity recovery (partially masked in the `32.9%` / `23.6%` `N=3` raw mean), while `noisereduce` (`-243.8%`) reflects denominator leverage from speech distortion rather than true survival. Generative diffusion purifiers (`De-AntiFake`, `VocalBridge`) and historical public uploads remain outside passive shield scope (pair with Family Safe-Word).
-> 5. **Gate 3 `noise_ctrl` Re-Run & `.mp4` Cascaded AAC Status:** Post-WhatsApp `noise_ctrl` clips (`*_wat_noise_ctrl.mp4`) are uploaded for differential Gate 3 scoring. Creator `.mp4` remuxing (`-c:v copy -c:a aac -b:a 192k`) is currently `--dry_run` verified only; end-to-end real Instagram/YouTube upload-download testing (cascaded `AAC 192k -> platform AAC 96k/128k`) is the immediate next validation step.
+> 5. **Gate 3 Stochastic Retention Variance & `.mp4` Cascaded AAC Status:** In the Dec 27 6-file real-phone WhatsApp evaluation (`gate3_eval/`), all `3/3` speakers beat real post-WhatsApp Equal-SNR noise controls (`mean net_gain_vs_noise = +0.0811`: `ap +0.02925`, `jyot +0.15053`, `raj +0.06359`), while `jyot` retention varied to `52.3%` (vs. `ap 99.5%` and `99.5%` in the earlier 3-file run; verify `raj` & overall 6-file retention directly from `gate3_eval/gate3_results.csv`). Creator `.mp4` remuxing (`-c:v copy -c:a aac -b:a 192k`) remains simulated/`--dry_run` verified until real YouTube/Instagram upload-download testing (`phase0/eval_social_upload.py`).
 
 ---
 
@@ -135,4 +135,14 @@ from google.colab import drive; drive.mount("/content/drive"); get_ipython().sys
 /content/vax_env/bin/python phase0/generate_report.py --phase0_dir /content/drive/MyDrive/vaxmedia_outputs --output_dir /content/drive/MyDrive/vaxmedia_outputs/report
 /content/vax_env/bin/python phase0/build_evidence_pack.py --phase0_dir /content/drive/MyDrive/vaxmedia_outputs --output_dir /content/drive/MyDrive/vaxmedia_outputs/evidence_pack
 python phase0/check_repo_hygiene.py --strict
+```
+
+---
+
+## Clone Rejection Rate, Blind Human Listening Pack & Real Social Upload Proof (`phase0/score_rejection_rate.py`, `phase0/build_blind_test_pack.py`, `phase0/eval_social_upload.py`)
+
+```bash
+/content/vax_env/bin/python phase0/score_rejection_rate.py --phase0_dir /content/drive/MyDrive/vaxmedia_outputs --output_dir /content/drive/MyDrive/vaxmedia_outputs/rejection_audit
+/content/vax_env/bin/python phase0/build_blind_test_pack.py --demo_kit_dir /content/drive/MyDrive/vaxmedia_outputs/demo_kit --output_dir /content/drive/MyDrive/vaxmedia_outputs/demo_kit/blind_test --seed 42
+/content/vax_env/bin/python phase0/eval_social_upload.py --orig_media /content/drive/MyDrive/vaxmedia_data/reel_orig.mp4 --protected_media /content/drive/MyDrive/vaxmedia_outputs/social_v2/reel_orig_protected.mp4 --downloaded_media /content/drive/MyDrive/vaxmedia_uploads/reel_youtube_dl.mp4 --platform youtube --output_dir /content/drive/MyDrive/vaxmedia_outputs/social_upload
 ```

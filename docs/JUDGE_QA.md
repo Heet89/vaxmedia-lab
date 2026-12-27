@@ -1,6 +1,6 @@
 # VaxMedia — 8 Toughest Hackathon Judge Questions & Empirical Answers
 
-*All numbers below come strictly from locked Phase 0 runs (`vaxmedia-lab`, Dec 26, 2026). Zero extrapolated or synthetic figures are used.*
+*All numbers below come strictly from locked Phase 0 runs (`vaxmedia-lab`, Dec 26–27, 2026). Zero extrapolated or synthetic figures are used.*
 
 ---
 
@@ -40,9 +40,9 @@
    - Stage A loads **only** `microsoft/wavlm-base-plus-sv`, exports final PCM16 `.wav` files to disk, and flushes GPU memory (`del surrogate`, `gc.collect()`, `torch.cuda.empty_cache()`).
    - Stage B loads `F5TTS_v1_Base` onto a clean GPU and synthesizes clones solely from the saved `.wav` files on disk.
    - Stage C loads `speechbrain/spkrec-ecapa-voxceleb` solely to score cosine similarity on the synthesized `.wav` files. Neither `F5-TTS` nor `ECAPA-TDNN` is ever imported or instantiated during Stage A optimization.
-2. **Exact Equal-SNR Random Noise Control (`<= 0.0002 dB`):**
+2. **Exact Equal-SNR Random Noise Control (`<= 0.0002 dB` Pre-Channel & Verified Post-WhatsApp):**
    - To prove our drop is structured adversarial disruption rather than "just adding noise," every speaker clip is paired with a binary-search-calibrated (`36` iterations) speech-shaped pink `300–3,400 Hz` noise control quantized to PCM16 on disk within `<= 0.1 dB` tolerance (realized max discrepancy **`0.0002 dB`**).
-   - Every headline metric reports **`net_adv_gain = drop_shield - drop_noise_ctrl`** (e.g., `+0.1771` on Instagram AAC 96k and `+0.1119` on WhatsApp Opus 16k in `v2`, and `12/12` positive rows in `social_shield_targeted`).
+   - Every headline metric reports **`net_adv_gain = drop_shield - drop_noise_ctrl`**: `+0.1771` on Instagram AAC 96k and `+0.1119` on simulated WhatsApp Opus 16k in `v2`, `12/12` positive rows in `social_shield_targeted`, **and `+0.0811` mean `net_gain_vs_noise` (`3/3` speakers positive) in our Dec 27 6-file real-phone WhatsApp `gate3_eval/` run** (`ap: +0.02925`, retention `99.5%`, STOI `0.8495` vs. noise `0.8803`; `jyot: +0.15053`, retention `52.3%`, STOI `0.7870` vs. noise `0.8015`; `raj: +0.06359`, STOI `0.8827` vs. noise `0.9150` — verify `raj` & 6-file mean retention directly from `gate3_eval/gate3_results.csv`).
 
 ---
 
@@ -55,7 +55,7 @@
 
 ### Q7. Why is this Phase 0 repository (`vaxmedia-lab`) separate from your Jan 1 production repository (`vaxmedia-app`)?
 - **Strict Hackathon Fresh-Code Compliance:** Competitions enforcing a Jan 1 fresh-repository rule require all product application code (FastAPI backend, frontend UI, Docker orchestration, GPU worker integration) to be authored from scratch within the official competition window.
-- **Scientific De-Risking Before UI Engineering:** `vaxmedia-lab` contains **zero** web UI, FastAPI, or product code. It serves strictly as our pre-hackathon acoustic physics & red-team benchmark suite — proving what survives real WhatsApp Opus (`99.5%` retention) and what fails (`v3` STFT masking) before writing line 1 of the fresh product repository on Jan 1, 2027.
+- **Scientific De-Risking Before UI Engineering:** `vaxmedia-lab` contains **zero** web UI, FastAPI, or product code. It serves strictly as our pre-hackathon acoustic physics & red-team benchmark suite — proving real mobile WhatsApp differential survival (`3/3` positive `net_gain_vs_noise`, mean `+0.0811`) and documenting negative ablations (`v3` STFT masking) before writing line 1 of the fresh product repository on Jan 1, 2027.
 
 ---
 

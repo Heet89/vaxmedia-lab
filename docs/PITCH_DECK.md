@@ -1,6 +1,6 @@
 # VaxMedia — 8-Slide Hackathon Pitch Deck & 2-Minute Demo Script
 
-*Empirical Base: Phase 0 Locked Validation (`vaxmedia-lab`, Dec 26, 2026) | Clean-Room Production Build: Starts Jan 1, 2027 (`vaxmedia-app`)*
+*Empirical Base: Phase 0 Locked Validation (`vaxmedia-lab`, Dec 26–27, 2026) | Clean-Room Production Build: Starts Jan 1, 2027 (`vaxmedia-app`)*
 
 ---
 
@@ -44,9 +44,12 @@
 ---
 
 ### Slide 5 — Real Phone WhatsApp (Gate 3) & Adaptive Denoiser Red-Team (Gate 4)
-- **Gate 3 — Real Mobile WhatsApp Voice-Note Forward (`PASS`):**
-  - Forwarded through real mobile WhatsApp devices (`.ogg` / `.mp4` containers audited via `ffprobe` and lag-aligned via `xcorr`).
-  - **Mean Post-WhatsApp Clone Drop:** **`+0.1542`** | **Protection Retention:** **`99.5%`** | **Mean Aligned STOI:** **`0.8397`**.
+- **Gate 3 — Real Mobile WhatsApp Voice-Note Forward (`PASS` — Verified Dec 27 6-File Differential Run):**
+  - Forwarded both shielded (`*_wat.mp4`) and Equal-SNR noise controls (`*_wat_noise_ctrl.mp4`) through real mobile WhatsApp (`gate3_eval/`, audited via `ffprobe` and lag-aligned via `xcorr`).
+  - **Mean `net_gain_vs_noise` (`N=3`):** **`+0.0811` (`3/3` speakers positive vs. real post-WhatsApp Equal-SNR noise control)**:
+    - `ap`: `net_gain_vs_noise = +0.02925`, retention `99.5%`, `stoi_vs_orig = 0.8495` (vs. `noise_ctrl = 0.8803`)
+    - `jyot`: `net_gain_vs_noise = +0.15053`, retention `52.3%`, `stoi_vs_orig = 0.7870` (vs. `noise_ctrl = 0.8015`)
+    - `raj`: `net_gain_vs_noise = +0.06359`, `stoi_vs_orig = 0.8827` (vs. `noise_ctrl = 0.9150`; verify `raj` & 6-file mean retention directly from `gate3_eval/gate3_results.csv`; initial 3-file run recorded `+0.1542` drop / `99.5%` mean retention).
 - **Gate 4 — 3-Tier Adaptive Purifier Attack (`MODERATE` on `N=3` mean, `HIGH` single-clip variance on `jyot`):**
   - `ffmpeg_afftdn` (telecom FFT denoiser): **`32.9%` `N=3` raw mean recovery (`67.1%` survival, STOI `0.9325`)**, **but worst-case clip `jyot` reached `94.1%` recovery (`5.9%` survival)**.
   - `speechbrain/metricgan-plus-voicebank` (neural enhancer): **`23.6%` `N=3` raw mean recovery (`76.4%` survival, STOI `0.9052`)**; **worst-case `jyot` reached `56.8%` recovery (`43.2%` survival)**.
@@ -75,8 +78,8 @@
 ### Slide 8 — Honest Boundaries & Clean-Room Jan 1 Production Roadmap
 - **Transparent Phase 0 Boundaries:**
   - Preliminary sample size (`N=3`: `4.75s`, `10.65s`, `15.89s`); long 15.89s `ap` clip shows weaker `v2` drop (`social_shield_targeted` restores `4/4` positive platforms on `ap`, up to `+0.0635` on YouTube).
-  - Unbiased Gate 1 EER calibration (`_ref` + `_real` separate utterances), **Clone Rejection Rate (%)**, and blind human listening checks are required to prove perceptual clone failure where `ECAPA` scores sit between `0.3201` and `0.5300`; post-WhatsApp `noise_ctrl` clips (`*_wat_noise_ctrl.mp4`) are uploaded for differential Gate 3 re-run.
-  - Single-speaker Gate 4 vulnerability (`jyot`: `94.1%` `ffmpeg_afftdn`, `56.8%` `metricgan_plus` recovery), `--dry_run`-only `.mp4` remux status prior to real IG/YT upload-download verification, and generative diffusion purifiers (`De-AntiFake` / `VocalBridge`) remain active threat boundaries.
+  - Unbiased Gate 1 EER calibration (`_ref` + `_real` separate utterances), **Clone Rejection Rate (%)** (`score_rejection_rate.py`), and blind human listening checks (`build_blind_test_pack.py`) are required to prove perceptual clone failure where `ECAPA` scores sit between `0.3201` and `0.5300`. In the Dec 27 6-file real-WhatsApp `gate3_eval/` run, `3/3` speakers beat post-WA `noise_ctrl` (`mean net_gain_vs_noise = +0.0811`), while `jyot` retention dropped to `52.3%` vs. the earlier 3-file run (`ap` held `99.5%`; verify `raj` & overall 6-file retention from `gate3_eval/gate3_results.csv`).
+  - Single-speaker Gate 4 vulnerability (`jyot`: `94.1%` `ffmpeg_afftdn`, `56.8%` `metricgan_plus` recovery), simulated/`--dry_run`-only IG/YT `.mp4` remux status prior to real upload-download verification (`eval_social_upload.py`), and generative diffusion purifiers (`De-AntiFake` / `VocalBridge`) remain active threat boundaries.
 - **Jan 1, 2027 Clean-Room Build (`vaxmedia-app`):** Fresh hackathon repository launching a 2-Tab FastAPI + Docker Creator Studio on **Nosana GPU** (governed by a strict 1-change-at-a-time benchmark protocol) paired with an out-of-band Family Safe-Word protocol for historical public recordings.
 
 ---
@@ -86,7 +89,7 @@
 | Time Window | Screen Visual | Exact Spoken Narrator Cue |
 | :--- | :--- | :--- |
 | **0:00 – 0:20** | Slide 1 / `showcase.html` Header & Top 4 KPI Cards | *"Five seconds of your voice on WhatsApp or Instagram is enough for open-weight `F5-TTS` to clone Indian-accented voice notes with `0.72` to `0.85` ECAPA similarity, fueling family impersonation scams. Most voice shields inject high-frequency hiss that WhatsApp's 16-kilobit Opus codec strips right off. VaxMedia embeds black-box formant perturbations inside the 300-to-3,400 Hz speech band — trained through real FFmpeg Opus and AAC codecs via Hybrid BPDA."* |
-| **0:20 – 0:55** | `showcase.html` 6-Track Audio Grid (`jyot`: play 2s of Track 01 -> Track 02 -> Track 03 -> Track 04 -> Track 05) | *"Let's hear real held-out Indian-English clones on our offline Judge Showcase — zero F5-TTS or ECAPA weights were touched during optimization. Track 01 is the clean original; Track 02 is VaxMedia Shield v2 at 0.937 STOI. Track 03 is an F5-TTS clone from the unprotected voice — `0.7222` similarity. Track 04, cloned from our shielded voice, drops to `0.5300`. And Track 05, cloned AFTER forwarding through a real mobile WhatsApp chat, drops to `0.4561` — retaining `99.5%` of our pre-channel drop."* |
+| **0:20 – 0:55** | `showcase.html` 6-Track Audio Grid (`jyot`: play 2s of Track 01 -> Track 02 -> Track 03 -> Track 04 -> Track 05) | *"Let's hear real held-out Indian-English clones on our offline Judge Showcase — zero F5-TTS or ECAPA weights were touched during optimization. Track 01 is the clean original; Track 02 is VaxMedia Shield v2 at 0.937 STOI. Track 03 is an F5-TTS clone from the unprotected voice — `0.7222` similarity. Track 04, cloned from our shielded voice, drops to `0.5300`. And Track 05 is cloned AFTER forwarding through a real mobile WhatsApp chat (`0.4561` in our initial run; in our 6-file differential WhatsApp run, all 3 out of 3 speakers beat real post-WhatsApp equal-SNR noise controls with `+0.0811` mean net gain, including `+0.1505` net gain and `52.3%` retention on `jyot`)."* |
 | **0:55 – 1:25** | `ablation_v2_vs_v3.png` & Multi-Platform Scorecard (`v2` vs `Targeted` vs `v3`) | *"Across WhatsApp, Instagram AAC 96k, and YouTube AAC 128k, our Targeted Distant-Speaker Decoy mode achieved `12 out of 12` positive net gains over equal-SNR random noise calibrated within `0.0002 dB` — pushing `jyot`'s WhatsApp clone down to `0.3165`, below the `0.3201` different-speaker baseline. We also publish our negative result: `v3` STFT harmonic-peak masking hit `0.99` STOI, but `11 of 12` rows lost black-box transfer, proving inter-harmonic formant energy is required."* |
 | **1:25 – 1:45** | Terminal / Creator `.mp4` `-c:v copy` Remux + Gate 4 Denoiser Chart | *"For video creators, our `-c:v copy` remuxer preserves original video frames while exporting protected audio, queued next for live Instagram and YouTube upload-download testing. In Gate 4 denoiser red-teaming, 3-speaker mean survival was `67.1%` on `ffmpeg_afftdn` and `76.4%` on `MetricGAN+`, while our dashboard transparently flags worst-case single-clip `jyot` recovery at `94.1%`."* |
 | **1:45 – 2:00** | `showcase.html` Yellow Honest Limitations Banner | *"We surface every boundary upfront: `N=3` cohort size, pending separate-utterance EER calibration, single-clip denoiser variance, and diffusion purifier limits. Phase 0 locks the real measurements so our fresh Jan 1 Nosana GPU app builds on honest evidence, not hype."* |
