@@ -144,5 +144,15 @@ python phase0/check_repo_hygiene.py --strict
 ```bash
 /content/vax_env/bin/python phase0/score_rejection_rate.py --phase0_dir /content/drive/MyDrive/vaxmedia_outputs --output_dir /content/drive/MyDrive/vaxmedia_outputs/rejection_audit
 /content/vax_env/bin/python phase0/build_blind_test_pack.py --demo_kit_dir /content/drive/MyDrive/vaxmedia_outputs/demo_kit --output_dir /content/drive/MyDrive/vaxmedia_outputs/demo_kit/blind_test --seed 42
-/content/vax_env/bin/python phase0/eval_social_upload.py --orig_media /content/drive/MyDrive/vaxmedia_data/reel_orig.mp4 --protected_media /content/drive/MyDrive/vaxmedia_outputs/social_v2/reel_orig_protected.mp4 --downloaded_media /content/drive/MyDrive/vaxmedia_uploads/reel_youtube_dl.mp4 --platform youtube --output_dir /content/drive/MyDrive/vaxmedia_outputs/social_upload
+/content/vax_env/bin/python phase0/eval_social_upload.py --orig_media /content/drive/MyDrive/vaxmedia_data/reel_orig.mp4 --protected_media /content/drive/MyDrive/vaxmedia_outputs/social_v2/reel_orig_protected.mp4 --downloaded_media /content/drive/MyDrive/vaxmedia_uploads/reel_youtube_dl.mp4 --downloaded_orig_media /content/drive/MyDrive/vaxmedia_uploads/reel_orig_youtube_dl.mp4 --platform youtube --output_dir /content/drive/MyDrive/vaxmedia_outputs/social_upload
+```
+
+---
+
+## Controlled 1-Change A/B Ablation, `N=10+` Public Speaker Expansion & 2nd Held-Out Cloner `XTTS-v2` (`phase0/social_shield_ablation.py`, `phase0/prep_public_speakers.py`, `phase0/colab_setup_cloner2.sh`, `phase0/eval_cloner2_xtts.py`)
+
+```bash
+/content/vax_env/bin/python phase0/social_shield_ablation.py --input_dir /content/drive/MyDrive/vaxmedia_data --mode targeted --fix_loudnorm_rms --eval_afftdn --output_dir /content/drive/MyDrive/vaxmedia_outputs/ablation_loudnorm_rms
+/content/vax_env/bin/python phase0/prep_public_speakers.py --output_dir /content/drive/MyDrive/vaxmedia_data_n10 --num_speakers 10 --min_sec 5.5 --max_sec 10.5 --merge_from_dir /content/drive/MyDrive/vaxmedia_data
+bash phase0/colab_setup_cloner2.sh && /content/cloner2_env/bin/python phase0/eval_cloner2_xtts.py --stage clone --orig_dir /content/drive/MyDrive/vaxmedia_data --shield_dir /content/drive/MyDrive/vaxmedia_outputs/social_v2 --output_dir /content/drive/MyDrive/vaxmedia_outputs/cloner2_xtts && /content/vax_env/bin/python phase0/eval_cloner2_xtts.py --stage verify --output_dir /content/drive/MyDrive/vaxmedia_outputs/cloner2_xtts
 ```
