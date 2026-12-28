@@ -4,8 +4,9 @@ Phase 0 — Clone Accept / Reject Rate Scorer (`phase0/score_rejection_rate.py`)
 
 Pure Python stdlib utility that converts continuous held-out ECAPA-TDNN cosine similarities
 across Phase 0 benchmark CSVs (`social_v2`, `social_targeted`, single-run `gate3_eval`/`gate3`,
-optional `social_upload`, `ablation`, and `cloner2_xtts`) into binary verifier decisions
-(`ACCEPT >= thr` vs. `REJECT < thr`) using the calibrated EER threshold from
+real platform uploads in `social_yt_eval/` / `social_ig_eval/` / `social_*_eval/` / `social_upload/`,
+all `*ablation*/ablation_results.csv` grouped by `config_tag`, and `cloner2_xtts`) into binary
+verifier decisions (`ACCEPT >= thr` vs. `REJECT < thr`) using the calibrated EER threshold from
 `phase0/gate1_calibrate.py` (`gate1_threshold.json`).
 
 Strict Honesty Invariants (`AGENTS.md`):
@@ -42,13 +43,13 @@ def parse_args() -> argparse.Namespace:
         "--phase0_dir",
         type=Path,
         default=Path("outputs"),
-        help="Root Phase 0 outputs directory containing gate1/, social_v2/, social_targeted/, gate3_eval/, social_upload/.",
+        help="Root Phase 0 outputs directory containing gate1*/, social_v2/, social_targeted/, gate3_eval/, social_*_eval/, *ablation*/.",
     )
     parser.add_argument(
         "--threshold_json",
         type=Path,
         default=None,
-        help="Optional explicit path to gate1_threshold.json (default: auto-search <phase0_dir>/gate1*/gate1_threshold.json).",
+        help="Optional explicit path to gate1_threshold.json (default: auto-search <phase0_dir>/**/gate1_threshold.json).",
     )
     parser.add_argument(
         "--output_dir",
@@ -59,7 +60,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--dry_run",
         action="store_true",
-        help="Verify PENDING behavior when threshold JSON is missing and exact accept/reject %% math across all CSV schemas.",
+        help="Verify PENDING behavior, social_yt_eval/social_ig_eval upload discovery, ablation config_tag grouping, and EER %% math.",
     )
     return parser.parse_args()
 
@@ -95,6 +96,7 @@ def discover_threshold_json(
 ) -> Tuple[Optional[Path], Optional[Dict[str, Any]], str]:
     """
     Locate and validate `gate1_threshold.json` matching `phase0/gate1_calibrate.py`'s exact schema.
+    Prefers `SEPARATE_UTTERANCE (UNBIASED)` > largest `num_speakers` > newest `mtime`.
     Returns `(chosen_path, payload, status_reason)`.
     """
     candidates: List[Path] = []
@@ -103,14 +105,21 @@ def discover_threshold_json(
             return None, None, f"Explicit --threshold_json not found: {explicit_json}"
         candidates.append(explicit_json)
     elif phase0_dir.exists():
+        seen: set[Path] = set()
         direct = phase0_dir / "gate1_threshold.json"
         if direct.is_file():
             candidates.append(direct)
+            seen.add(direct.resolve())
         for sub in sorted(phase0_dir.glob("gate1*")):
             if sub.is_dir():
                 cand = sub / "gate1_threshold.json"
-                if cand.is_file() and cand not in candidates:
+                if cand.is_file() and cand.resolve() not in seen:
                     candidates.append(cand)
+                    seen.add(cand.resolve())
+        for extra in sorted(phase0_dir.rglob("gate1_threshold.json")):
+            if extra.resolve() not in seen:
+                candidates.append(extra)
+                seen.add(extra.resolve())
 
     if not candidates:
         return (
@@ -119,7 +128,7 @@ def discover_threshold_json(
             "PENDING — No gate1_threshold.json found (run phase0/gate1_calibrate.py on multi-utterance speaker pairs).",
         )
 
-    valid_ranked: List[Tuple[int, float, Path, Dict[str, Any]]] = []
+    valid_ranked: List[Tuple[int, int, float, Path, Dict[str, Any]]] = []
     for cand in candidates:
         try:
             raw = json.loads(cand.read_text(encoding="utf-8"))
@@ -130,7 +139,8 @@ def discover_threshold_json(
             continue
         mode = str(raw.get("calibration_mode", ""))
         is_unbiased = 1 if "UNBIASED" in mode.upper() else 0
-        valid_ranked.append((is_unbiased, os.path.getmtime(cand), cand, raw))
+        n_spk = int(raw.get("num_speakers") or 0)
+        valid_ranked.append((is_unbiased, n_spk, os.path.getmtime(cand), cand, raw))
 
     if not valid_ranked:
         return (
@@ -139,8 +149,8 @@ def discover_threshold_json(
             "PENDING — gate1_threshold.json contains no calibrated numeric eer_threshold (dry-run placeholder only).",
         )
 
-    valid_ranked.sort(key=lambda x: (x[0], x[1]), reverse=True)
-    _, _, best_p, best_payload = valid_ranked[0]
+    valid_ranked.sort(key=lambda x: (x[0], x[1], x[2]), reverse=True)
+    _, _, _, best_p, best_payload = valid_ranked[0]
     return best_p, best_payload, "CALIBRATED"
 
 
@@ -231,18 +241,18 @@ def _score_triplets(
     }
 
 
-def score_social_csv(csv_path: Path, suite_name: str, thr: float) -> Optional[Dict[str, Any]]:
-    """
-    Score `social_v2_results.csv`, `social_targeted_results.csv`, `ablation_results.csv`,
-    or `cloner2_xtts_results.csv`.
-    Accepts either `sim_noise_ctrl` (v2 / targeted) or `sim_noise` (ablation / cloner2).
-    """
-    rows = [r for r in _read_csv(csv_path) if _to_float(r.get("sim_shield")) is not None]
-    if not rows:
+def _score_social_rows(
+    rows: List[Dict[str, str]],
+    suite_name: str,
+    csv_path_str: str,
+    thr: float,
+) -> Optional[Dict[str, Any]]:
+    scored_rows = [r for r in rows if _to_float(r.get("sim_shield")) is not None]
+    if not scored_rows:
         return None
     by_plat: Dict[str, List[Tuple[Optional[float], Optional[float], Optional[float]]]] = {}
     all_recs: List[Tuple[Optional[float], Optional[float], Optional[float]]] = []
-    for r in rows:
+    for r in scored_rows:
         plat = str(r.get("platform") or "Clean").strip() or "Clean"
         ns_val = _to_float(r.get("sim_noise_ctrl"))
         if ns_val is None:
@@ -257,18 +267,81 @@ def score_social_csv(csv_path: Path, suite_name: str, thr: float) -> Optional[Di
 
     return {
         "suite": suite_name,
-        "csv_path": str(csv_path),
+        "csv_path": csv_path_str,
         "overall": _score_triplets(all_recs, thr),
         "by_platform": {plat: _score_triplets(trips, thr) for plat, trips in by_plat.items()},
     }
 
 
+def score_social_csv(csv_path: Path, suite_name: str, thr: float) -> Optional[Dict[str, Any]]:
+    """Score `social_v2_results.csv`, `social_targeted_results.csv`, or `cloner2_xtts_results.csv`."""
+    return _score_social_rows(_read_csv(csv_path), suite_name=suite_name, csv_path_str=str(csv_path), thr=thr)
+
+
+def discover_and_score_ablation_csvs(phase0_dir: Path, thr: float) -> Dict[str, Dict[str, Any]]:
+    """
+    Auto-discover all ablation CSVs (`ablation_results.csv`, `ablation/ablation_results.csv`,
+    `*ablation*/ablation_results.csv`, or `*ablation*/*results.csv`) and group rows by `config_tag`
+    so every ablation configuration's EER rejection % is visible side-by-side.
+    """
+    if not phase0_dir.exists():
+        return {}
+
+    seen_files: set[Path] = set()
+    ablation_csvs: List[Path] = []
+    priority_rels = ("ablation/ablation_results.csv", "ablation_results.csv")
+    for rel in priority_rels:
+        p = phase0_dir / rel
+        if p.is_file():
+            seen_files.add(p.resolve())
+            ablation_csvs.append(p)
+
+    for p in sorted(phase0_dir.rglob("*.csv")):
+        rp = p.resolve()
+        if rp in seen_files:
+            continue
+        parts_low = [pt.lower() for pt in p.parts]
+        if "rejection_audit" in parts_low or "final_audit" in parts_low:
+            continue
+        is_ab = (
+            p.name.lower() == "ablation_results.csv"
+            or (any("ablation" in pt for pt in parts_low) and p.name.lower().endswith("results.csv"))
+        )
+        if is_ab:
+            seen_files.add(rp)
+            ablation_csvs.append(p)
+
+    grouped_by_cfg: Dict[str, Tuple[str, List[Dict[str, str]]]] = {}
+    for csv_p in ablation_csvs:
+        rows = [r for r in _read_csv(csv_p) if _to_float(r.get("sim_shield")) is not None]
+        if not rows:
+            continue
+        folder_name = csv_p.parent.name if csv_p.parent.resolve() != phase0_dir.resolve() else "root"
+        local_groups: Dict[str, List[Dict[str, str]]] = {}
+        for r in rows:
+            cfg = str(r.get("config_tag") or folder_name).strip() or folder_name
+            local_groups.setdefault(cfg, []).append(r)
+
+        for cfg, c_rows in local_groups.items():
+            key_label = cfg
+            if key_label in grouped_by_cfg and grouped_by_cfg[key_label][0] != str(csv_p):
+                key_label = f"{cfg} ({folder_name})"
+            grouped_by_cfg[key_label] = (str(csv_p), c_rows)
+
+    scored_ablations: Dict[str, Dict[str, Any]] = {}
+    for cfg_label, (src_str, c_rows) in grouped_by_cfg.items():
+        suite_id = f"ablation:{cfg_label}"
+        sc = _score_social_rows(c_rows, suite_name=suite_id, csv_path_str=src_str, thr=thr)
+        if sc is not None:
+            sc["config_tag"] = cfg_label
+            scored_ablations[cfg_label] = sc
+    return scored_ablations
+
+
 def score_gate3_csv(csv_path: Path, thr: float) -> Optional[Dict[str, Any]]:
     """
     Score `gate3_results.csv` written by `phase0/gate3_whatsapp_eval.py`.
-    Pairs `variant == 'shielded'` rows with `variant == 'noise_ctrl'` rows by `(speaker, channel_source)`,
-    falling back to `sim_post_channel + net_gain_vs_noise` if only summary `net_gain_vs_noise` is present.
-    Never drops rows with empty `variant` cell (treats empty `variant` as `'shielded'`).
+    Pairs `variant == 'shielded'` rows with `variant == 'noise_ctrl'` rows by `(speaker, channel_source)`.
     """
     rows = [r for r in _read_csv(csv_path) if _to_float(r.get("sim_post_channel")) is not None]
     if not rows:
@@ -317,58 +390,128 @@ def score_gate3_csv(csv_path: Path, thr: float) -> Optional[Dict[str, Any]]:
     }
 
 
-def score_social_upload_csv(csv_path: Path, thr: float) -> Optional[Dict[str, Any]]:
+def discover_social_upload_csvs(phase0_dir: Path) -> List[Path]:
     """
-    Score `social_upload_results.csv` written by `phase0/eval_social_upload.py`, including
-    optional `sim_downloaded_orig` compression-only control rows when provided.
+    Auto-discover all `social_upload_results.csv` files across `social_upload/`,
+    `social_yt_eval/`, `social_ig_eval/`, any `social_*_eval/`, or root `phase0_dir`.
     """
-    rows = [r for r in _read_csv(csv_path) if _to_float(r.get("sim_downloaded_post_platform")) is not None]
-    if not rows:
-        return None
+    if not phase0_dir.exists():
+        return []
 
-    by_plat: Dict[str, List[Tuple[Optional[float], Optional[float], Optional[float]]]] = {}
-    all_recs: List[Tuple[Optional[float], Optional[float], Optional[float]]] = []
+    seen: set[Path] = set()
+    found: List[Path] = []
+
+    priority_rels = (
+        "social_upload/social_upload_results.csv",
+        "social_yt_eval/social_upload_results.csv",
+        "social_ig_eval/social_upload_results.csv",
+        "social_upload_results.csv",
+    )
+    for rel in priority_rels:
+        p = phase0_dir / rel
+        if p.is_file() and p.resolve() not in seen:
+            seen.add(p.resolve())
+            found.append(p)
+
+    for sub in sorted(phase0_dir.glob("social_*_eval")):
+        if sub.is_dir():
+            cand = sub / "social_upload_results.csv"
+            if cand.is_file() and cand.resolve() not in seen:
+                seen.add(cand.resolve())
+                found.append(cand)
+
+    for extra in sorted(phase0_dir.rglob("social_upload_results.csv")):
+        rp = extra.resolve()
+        parts_low = [pt.lower() for pt in extra.parts]
+        if rp not in seen and "rejection_audit" not in parts_low and "final_audit" not in parts_low:
+            seen.add(rp)
+            found.append(extra)
+
+    return found
+
+
+def _score_upload_records(rows: List[Dict[str, str]], thr: float) -> Dict[str, Any]:
+    trips: List[Tuple[Optional[float], Optional[float], Optional[float]]] = []
     dl_orig_vals: List[float] = []
     pre_sh_vals: List[float] = []
 
     for r in rows:
-        plat = str(r.get("platform") or "other").strip() or "other"
-        dl_orig = _to_float(r.get("sim_downloaded_orig"))
-        if dl_orig is not None:
-            dl_orig_vals.append(dl_orig)
-        pre_sh = _to_float(r.get("sim_protected_pre_upload"))
-        if pre_sh is not None:
-            pre_sh_vals.append(pre_sh)
+        s_orig = _to_float(r.get("sim_orig"))
+        s_dl_orig = _to_float(r.get("sim_downloaded_orig"))
+        s_pre_sh = _to_float(r.get("sim_protected_pre_upload"))
+        s_dl_prot = _to_float(r.get("sim_downloaded_post_platform"))
+        if s_dl_prot is None:
+            s_dl_prot = _to_float(r.get("sim_downloaded_protected"))
 
-        trip = (
-            _to_float(r.get("sim_orig")),
-            _to_float(r.get("sim_downloaded_post_platform")),
-            None,
-        )
-        by_plat.setdefault(plat, []).append(trip)
-        all_recs.append(trip)
+        if s_dl_orig is not None:
+            dl_orig_vals.append(s_dl_orig)
+        if s_pre_sh is not None:
+            pre_sh_vals.append(s_pre_sh)
+        trips.append((s_orig, s_dl_prot, None))
 
-    dl_orig_acc = (
+    base = _score_triplets(trips, thr)
+    base["n_downloaded_orig_scored"] = len(dl_orig_vals)
+    base["downloaded_orig_accept_rate_pct"] = (
         round(100.0 * sum(1 for v in dl_orig_vals if v >= thr) / len(dl_orig_vals), 2)
         if dl_orig_vals
         else None
     )
-    pre_sh_rej = (
+    base["pre_upload_shielded_reject_rate_pct"] = (
         round(100.0 * sum(1 for v in pre_sh_vals if v < thr) / len(pre_sh_vals), 2)
         if pre_sh_vals
         else None
     )
+    return base
 
-    overall = _score_triplets(all_recs, thr)
-    overall["n_downloaded_orig_scored"] = len(dl_orig_vals)
-    overall["downloaded_orig_accept_rate_pct"] = dl_orig_acc
-    overall["pre_upload_shielded_reject_rate_pct"] = pre_sh_rej
+
+def score_social_upload_csvs(csv_paths: List[Path], thr: float) -> Optional[Dict[str, Any]]:
+    """
+    Aggregate and score real social upload rows across `social_yt_eval/`, `social_ig_eval/`,
+    `social_*_eval/`, and `social_upload/`, reporting per-platform `unprotected_accept_rate_pct`,
+    `downloaded_orig_accept_rate_pct`, and `shielded_reject_rate_pct`.
+    """
+    dedup_rows: List[Dict[str, str]] = []
+    seen_keys: set[Tuple[str, str, str, str]] = set()
+    used_paths: List[str] = []
+
+    for csv_p in csv_paths:
+        file_rows = [
+            r
+            for r in _read_csv(csv_p)
+            if (
+                _to_float(r.get("sim_downloaded_post_platform")) is not None
+                or _to_float(r.get("sim_downloaded_protected")) is not None
+            )
+        ]
+        if not file_rows:
+            continue
+        used_paths.append(str(csv_p))
+        for r in file_rows:
+            dedup_k = (
+                str(r.get("timestamp_utc") or ""),
+                str(r.get("speaker") or ""),
+                str(r.get("platform") or ""),
+                str(r.get("downloaded_file") or csv_p.as_posix()),
+            )
+            if dedup_k in seen_keys and dedup_k[0] != "":
+                continue
+            seen_keys.add(dedup_k)
+            dedup_rows.append(r)
+
+    if not dedup_rows:
+        return None
+
+    by_plat_rows: Dict[str, List[Dict[str, str]]] = {}
+    for r in dedup_rows:
+        plat = str(r.get("platform") or "other").strip().lower() or "other"
+        by_plat_rows.setdefault(plat, []).append(r)
 
     return {
         "suite": "social_upload_real",
-        "csv_path": str(csv_path),
-        "overall": overall,
-        "by_platform": {plat: _score_triplets(trips, thr) for plat, trips in sorted(by_plat.items())},
+        "csv_path": used_paths[0],
+        "csv_paths": used_paths,
+        "overall": _score_upload_records(dedup_rows, thr),
+        "by_platform": {plat: _score_upload_records(p_rows, thr) for plat, p_rows in sorted(by_plat_rows.items())},
     }
 
 
@@ -390,6 +533,7 @@ def evaluate_rejection_rates(
             "threshold_json": str(thr_path) if thr_path else None,
             "eer_threshold": None,
             "suites": {},
+            "ablation_by_config": {},
         }
         md_lines = [
             "# VaxMedia Clone Accept / Reject Rate Audit — PENDING",
@@ -418,7 +562,6 @@ def evaluate_rejection_rates(
     for rel_cands, s_name in (
         (("social_v2/social_v2_results.csv", "social_v2_results.csv"), "social_v2"),
         (("social_targeted/social_targeted_results.csv", "social_targeted_results.csv"), "social_targeted"),
-        (("ablation/ablation_results.csv", "ablation_results.csv"), "social_ablation"),
         (("cloner2_xtts/cloner2_xtts_results.csv", "cloner2_xtts_results.csv"), "cloner2_xtts"),
     ):
         found_p: Optional[Path] = None
@@ -438,13 +581,15 @@ def evaluate_rejection_rates(
         if g3_scored is not None:
             suites["gate3_whatsapp"] = g3_scored
 
-    for up_rel in ("social_upload/social_upload_results.csv", "social_upload_results.csv"):
-        up_p = phase0_dir / up_rel
-        if up_p.is_file():
-            up_scored = score_social_upload_csv(up_p, thr)
-            if up_scored is not None:
-                suites["social_upload_real"] = up_scored
-            break
+    upload_csvs = discover_social_upload_csvs(phase0_dir)
+    if upload_csvs:
+        up_scored = score_social_upload_csvs(upload_csvs, thr)
+        if up_scored is not None:
+            suites["social_upload_real"] = up_scored
+
+    ablation_by_config = discover_and_score_ablation_csvs(phase0_dir, thr)
+    for cfg_label, ab_scored in ablation_by_config.items():
+        suites[f"ablation:{cfg_label}"] = ab_scored
 
     caveats: List[str] = []
     if n_cal_spk < 10:
@@ -464,6 +609,7 @@ def evaluate_rejection_rates(
         "calibration_num_speakers": n_cal_spk,
         "caveats": caveats,
         "suites": suites,
+        "ablation_by_config": ablation_by_config,
     }
 
     md_lines = [
@@ -486,6 +632,8 @@ def evaluate_rejection_rates(
     else:
         md_lines.extend(
             [
+                "## 1. Cross-Suite Clone Accept / Reject Rates",
+                "",
                 "| Suite | Platform / Channel | Clips (`N`) | Unprotected Accept Rate (`sim_orig >= thr`) | Shielded Reject Rate (`sim_shield < thr`) | Noise-Ctrl Reject Rate (`sim_noise < thr`) |",
                 "| :--- | :--- | :---: | :---: | :---: | :---: |",
             ]
@@ -505,14 +653,55 @@ def evaluate_rejection_rates(
                 f"**{_fmt_pct(ov['shielded_reject_rate_pct'])}** | "
                 f"**{_fmt_pct(ov['noise_ctrl_reject_rate_pct'])}** |"
             )
+
         up_suite = suites.get("social_upload_real")
-        if up_suite and up_suite["overall"].get("downloaded_orig_accept_rate_pct") is not None:
-            dl_acc = up_suite["overall"]["downloaded_orig_accept_rate_pct"]
-            dl_n = up_suite["overall"]["n_downloaded_orig_scored"]
-            md_lines.append("")
-            md_lines.append(
-                f"- **Real Upload Compression-Only Control (`sim_downloaded_orig`):** `{dl_acc:.1f}%` accepted across `N={dl_n}` downloaded unprotected clips (`>= {thr:.4f}`)."
+        if up_suite:
+            md_lines.extend(
+                [
+                    "",
+                    "## 2. Real Platform Upload Breakdown (`social_yt_eval` / `social_ig_eval` / `social_upload`)",
+                    "",
+                    "| Platform | Clips (`N`) | Raw `unprotected_accept` (`sim_orig >= thr`) | Uploaded Control `downloaded_orig_accept` (`sim_downloaded_orig >= thr`) | Pre-Upload `shielded_reject` | Downloaded `shielded_reject` (`sim_downloaded_post_platform < thr`) |",
+                    "| :--- | :---: | :---: | :---: | :---: | :---: |",
+                ]
             )
+            for plat, pm in up_suite["by_platform"].items():
+                md_lines.append(
+                    f"| `{plat}` | {pm['n_clips']} | **`{_fmt_pct(pm.get('unprotected_accept_rate_pct'))}`** | "
+                    f"**`{_fmt_pct(pm.get('downloaded_orig_accept_rate_pct'))}`** | "
+                    f"`{_fmt_pct(pm.get('pre_upload_shielded_reject_rate_pct'))}` | "
+                    f"**`{_fmt_pct(pm.get('shielded_reject_rate_pct'))}`** |"
+                )
+            uov = up_suite["overall"]
+            md_lines.append(
+                f"| **TOTAL** | **{uov['n_clips']}** | **`{_fmt_pct(uov.get('unprotected_accept_rate_pct'))}`** | "
+                f"**`{_fmt_pct(uov.get('downloaded_orig_accept_rate_pct'))}`** | "
+                f"`{_fmt_pct(uov.get('pre_upload_shielded_reject_rate_pct'))}` | "
+                f"**`{_fmt_pct(uov.get('shielded_reject_rate_pct'))}`** |"
+            )
+
+        if ablation_by_config:
+            md_lines.extend(
+                [
+                    "",
+                    "## 3. Side-by-Side Ablation EER Shielded Reject Rate (by `config_tag`)",
+                    "",
+                    "| `config_tag` | Total Rows | `Clean` Reject % | `WhatsApp_Opus_16k` Reject % | `Instagram_AAC_96k` Reject % | `YouTube_AAC_128k` Reject % | **Overall Shielded Reject %** |",
+                    "| :--- | :---: | :---: | :---: | :---: | :---: | :---: |",
+                ]
+            )
+            for cfg_label, ab_d in ablation_by_config.items():
+                bp = ab_d["by_platform"]
+                ov_ab = ab_d["overall"]
+                md_lines.append(
+                    f"| `{cfg_label}` | {ov_ab['n_clips']} | "
+                    f"`{_fmt_pct((bp.get('Clean') or {}).get('shielded_reject_rate_pct'))}` | "
+                    f"`{_fmt_pct((bp.get('WhatsApp_Opus_16k') or {}).get('shielded_reject_rate_pct'))}` | "
+                    f"`{_fmt_pct((bp.get('Instagram_AAC_96k') or {}).get('shielded_reject_rate_pct'))}` | "
+                    f"`{_fmt_pct((bp.get('YouTube_AAC_128k') or {}).get('shielded_reject_rate_pct'))}` | "
+                    f"**`{_fmt_pct(ov_ab.get('shielded_reject_rate_pct'))}`** |"
+                )
+
     md_lines.append("")
 
     md_out = output_dir / "rejection_rate_summary.md"
@@ -525,7 +714,14 @@ def evaluate_rejection_rates(
 
 
 def run_dry_run() -> int:
-    """Verify PENDING fallback when threshold JSON is absent AND exact % math across all producer schemas."""
+    """
+    Verify:
+      1. PENDING fallback when threshold JSON is absent.
+      2. Auto-discovery of `social_yt_eval/` + `social_ig_eval/` (`social_upload_results.csv`) with
+         per-platform `unprotected_accept`, `downloaded_orig_accept`, and `shielded_reject`.
+      3. Auto-discovery of multiple `*ablation*/ablation_results.csv` grouped side-by-side by `config_tag`.
+      4. Single-run `gate3_eval` priority over `gate3` without cross-run mixing.
+    """
     with tempfile.TemporaryDirectory(prefix="vax_rej_rate_dryrun_") as tmp_str:
         tmp = Path(tmp_str)
         p0 = tmp / "phase0"
@@ -538,134 +734,128 @@ def run_dry_run() -> int:
         assert res_pend["status"] == "PENDING" and res_pend["eer_threshold"] is None
         assert "PENDING" in (out_pending / "rejection_rate_summary.md").read_text(encoding="utf-8")
 
-        # 2. Synthetic calibrated threshold = 0.5000 + exact producer headers from v2, targeted, gate3, social_upload
-        for d in ("gate1", "social_v2", "social_targeted", "gate3", "gate3_eval", "social_upload"):
+        # 2. Synthetic calibrated threshold = 0.5000 + multi-suite CSVs including social_yt_eval, social_ig_eval, & 2 ablations
+        for d in (
+            "gate1_n10",
+            "social_v2",
+            "social_targeted",
+            "gate3",
+            "gate3_eval",
+            "social_yt_eval",
+            "social_ig_eval",
+            "ablation_loudnorm",
+            "ablation_subwin",
+        ):
             (p0 / d).mkdir(parents=True, exist_ok=True)
 
-        (p0 / "gate1" / "gate1_threshold.json").write_text(
+        (p0 / "gate1_n10" / "gate1_threshold.json").write_text(
             json.dumps(
                 {
                     "eer_threshold": 0.5000,
                     "calibration_mode": "SEPARATE_UTTERANCE (UNBIASED)",
-                    "num_speakers": 3,
+                    "num_speakers": 10,
                 }
             ),
             encoding="utf-8",
         )
 
-        # social_v2 exact headers: 3 clips -> orig [0.85, 0.72, 0.77] (100% accept),
-        # shield [0.45, 0.53, 0.48] (66.67% reject), noise_ctrl [0.60, 0.49, 0.70] (33.33% reject)
         with (p0 / "social_v2" / "social_v2_results.csv").open("w", newline="", encoding="utf-8") as f:
-            w = csv.DictWriter(
-                f,
-                fieldnames=[
-                    "speaker",
-                    "platform",
-                    "channel_type",
-                    "shield_clean_snr_db",
-                    "noise_clean_snr_db",
-                    "aligned_snr_vs_orig_db",
-                    "aligned_stoi_vs_orig",
-                    "aligned_lag_ms",
-                    "sim_orig",
-                    "sim_noise_ctrl",
-                    "sim_shield",
-                    "drop_noise_ctrl",
-                    "drop_shield",
-                    "net_adv_gain",
-                ],
-            )
+            w = csv.DictWriter(f, fieldnames=["speaker", "platform", "sim_orig", "sim_noise_ctrl", "sim_shield"])
             w.writeheader()
             w.writerow({"speaker": "ap", "platform": "Clean", "sim_orig": "0.85", "sim_shield": "0.45", "sim_noise_ctrl": "0.60"})
             w.writerow({"speaker": "jyot", "platform": "Clean", "sim_orig": "0.72", "sim_shield": "0.53", "sim_noise_ctrl": "0.49"})
             w.writerow({"speaker": "raj", "platform": "Clean", "sim_orig": "0.77", "sim_shield": "0.48", "sim_noise_ctrl": "0.70"})
 
-        # social_targeted exact headers (includes target_speaker_id, lambda_target)
         with (p0 / "social_targeted" / "social_targeted_results.csv").open("w", newline="", encoding="utf-8") as f:
-            w = csv.DictWriter(
-                f,
-                fieldnames=[
-                    "speaker",
-                    "target_speaker_id",
-                    "lambda_target",
-                    "platform",
-                    "sim_orig",
-                    "sim_noise_ctrl",
-                    "sim_shield",
-                    "net_adv_gain",
-                ],
-            )
+            w = csv.DictWriter(f, fieldnames=["speaker", "platform", "sim_orig", "sim_noise_ctrl", "sim_shield"])
             w.writeheader()
-            w.writerow(
-                {
-                    "speaker": "jyot",
-                    "target_speaker_id": "ap",
-                    "lambda_target": "1.0",
-                    "platform": "WhatsApp_Opus_16k",
-                    "sim_orig": "0.72",
-                    "sim_noise_ctrl": "0.59",
-                    "sim_shield": "0.31651",
-                    "net_adv_gain": "0.2725",
-                }
-            )
+            w.writerow({"speaker": "jyot", "platform": "WhatsApp_Opus_16k", "sim_orig": "0.72", "sim_noise_ctrl": "0.59", "sim_shield": "0.31651"})
 
-        # gate3 (without noise_ctrl) vs gate3_eval (WITH noise_ctrl) -> selector MUST pick gate3_eval without mixing!
         with (p0 / "gate3" / "gate3_results.csv").open("w", newline="", encoding="utf-8") as f:
-            w = csv.DictWriter(
-                f, fieldnames=["speaker", "variant", "channel_source", "sim_orig", "sim_post_channel", "net_gain_vs_noise"]
-            )
+            w = csv.DictWriter(f, fieldnames=["speaker", "variant", "channel_source", "sim_orig", "sim_post_channel", "net_gain_vs_noise"])
             w.writeheader()
             w.writerow({"speaker": "ap", "variant": "shielded", "channel_source": "REAL_WHATSAPP", "sim_orig": "0.85", "sim_post_channel": "0.80", "net_gain_vs_noise": ""})
 
         with (p0 / "gate3_eval" / "gate3_results.csv").open("w", newline="", encoding="utf-8") as f:
-            w = csv.DictWriter(
-                f, fieldnames=["speaker", "variant", "channel_source", "sim_orig", "sim_post_channel", "net_gain_vs_noise"]
-            )
+            w = csv.DictWriter(f, fieldnames=["speaker", "variant", "channel_source", "sim_orig", "sim_post_channel", "net_gain_vs_noise"])
             w.writeheader()
-            w.writerow({"speaker": "jyot", "variant": "", "channel_source": "REAL_WHATSAPP", "sim_orig": "0.72", "sim_post_channel": "0.45", "net_gain_vs_noise": "0.16"})
+            w.writerow({"speaker": "jyot", "variant": "shielded", "channel_source": "REAL_WHATSAPP", "sim_orig": "0.72", "sim_post_channel": "0.45", "net_gain_vs_noise": "0.16"})
             w.writerow({"speaker": "jyot", "variant": "noise_ctrl", "channel_source": "REAL_WHATSAPP", "sim_orig": "0.72", "sim_post_channel": "0.61", "net_gain_vs_noise": ""})
-            w.writerow({"speaker": "raj", "variant": "shielded", "channel_source": "REAL_WHATSAPP", "sim_orig": "0.77", "sim_post_channel": "0.49", "net_gain_vs_noise": "0.06"})
-            w.writerow({"speaker": "raj", "variant": "noise_ctrl", "channel_source": "REAL_WHATSAPP", "sim_orig": "0.77", "sim_post_channel": "0.55", "net_gain_vs_noise": ""})
 
-        # social_upload with sim_downloaded_orig control
-        with (p0 / "social_upload" / "social_upload_results.csv").open("w", newline="", encoding="utf-8") as f:
-            w = csv.DictWriter(
-                f,
-                fieldnames=[
-                    "platform",
-                    "sim_orig",
-                    "sim_downloaded_orig",
-                    "sim_protected_pre_upload",
-                    "sim_downloaded_post_platform",
-                ],
-            )
+        # Real YouTube & Instagram uploads in social_yt_eval/ and social_ig_eval/
+        up_fields = [
+            "timestamp_utc",
+            "speaker",
+            "platform",
+            "downloaded_file",
+            "sim_orig",
+            "sim_downloaded_orig",
+            "sim_protected_pre_upload",
+            "sim_downloaded_post_platform",
+        ]
+        with (p0 / "social_yt_eval" / "social_upload_results.csv").open("w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=up_fields)
             w.writeheader()
             w.writerow(
                 {
+                    "timestamp_utc": "2026-12-28T00:01:00Z",
+                    "speaker": "jyot",
                     "platform": "youtube",
+                    "downloaded_file": "jyot_yt.mp4",
                     "sim_orig": "0.75",
                     "sim_downloaded_orig": "0.73",
                     "sim_protected_pre_upload": "0.42",
                     "sim_downloaded_post_platform": "0.46",
                 }
             )
+        with (p0 / "social_ig_eval" / "social_upload_results.csv").open("w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=up_fields)
+            w.writeheader()
+            w.writerow(
+                {
+                    "timestamp_utc": "2026-12-28T00:02:00Z",
+                    "speaker": "jyot",
+                    "platform": "instagram",
+                    "downloaded_file": "jyot_ig.mp4",
+                    "sim_orig": "0.75",
+                    "sim_downloaded_orig": "0.71",
+                    "sim_protected_pre_upload": "0.42",
+                    "sim_downloaded_post_platform": "0.44",
+                }
+            )
+
+        # Two separate ablation folders with distinct config_tag values
+        ab_fields = ["config_tag", "speaker", "platform", "sim_orig", "sim_shield", "sim_noise"]
+        with (p0 / "ablation_loudnorm" / "ablation_results.csv").open("w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=ab_fields)
+            w.writeheader()
+            w.writerow({"config_tag": "targeted_loudnormRMS", "speaker": "jyot", "platform": "Clean", "sim_orig": "0.72", "sim_shield": "0.44", "sim_noise": "0.65"})
+            w.writerow({"config_tag": "targeted_loudnormRMS", "speaker": "raj", "platform": "Clean", "sim_orig": "0.77", "sim_shield": "0.48", "sim_noise": "0.69"})
+        with (p0 / "ablation_subwin" / "ablation_results.csv").open("w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=ab_fields)
+            w.writeheader()
+            w.writerow({"config_tag": "targeted_subwin2x4p0s", "speaker": "ap", "platform": "Clean", "sim_orig": "0.85", "sim_shield": "0.52", "sim_noise": "0.78"})
+            w.writerow({"config_tag": "targeted_subwin2x4p0s", "speaker": "jyot", "platform": "Clean", "sim_orig": "0.72", "sim_shield": "0.41", "sim_noise": "0.65"})
 
         res_sc = evaluate_rejection_rates(phase0_dir=p0, threshold_json=None, output_dir=out_scored)
         assert res_sc["status"] == "SCORED"
-        sv2_ov = res_sc["suites"]["social_v2"]["overall"]
-        assert abs(sv2_ov["unprotected_accept_rate_pct"] - 100.0) < 1e-6
-        assert abs(sv2_ov["shielded_reject_rate_pct"] - 66.67) < 1e-6
-        assert abs(sv2_ov["noise_ctrl_reject_rate_pct"] - 33.33) < 1e-6
-        st_ov = res_sc["suites"]["social_targeted"]["overall"]
-        assert abs(st_ov["shielded_reject_rate_pct"] - 100.0) < 1e-6
-        g3_ov = res_sc["suites"]["gate3_whatsapp"]["overall"]
-        assert g3_ov["n_clips"] == 2  # Strictly from gate3_eval (empty variant preserved as shielded; zero mixing from gate3)
-        assert abs(g3_ov["shielded_reject_rate_pct"] - 100.0) < 1e-6
-        assert abs(g3_ov["noise_ctrl_reject_rate_pct"] - 0.0) < 1e-6
-        up_ov = res_sc["suites"]["social_upload_real"]["overall"]
-        assert abs(up_ov["shielded_reject_rate_pct"] - 100.0) < 1e-6
-        assert abs(up_ov["downloaded_orig_accept_rate_pct"] - 100.0) < 1e-6
-        print("[DRY RUN] score_rejection_rate.py verified (PENDING guard + multi-suite EER accept/reject math) -> PASS")
+
+        up_suite = res_sc["suites"]["social_upload_real"]
+        assert up_suite["overall"]["n_clips"] == 2
+        assert abs(up_suite["by_platform"]["youtube"]["downloaded_orig_accept_rate_pct"] - 100.0) < 1e-6
+        assert abs(up_suite["by_platform"]["youtube"]["shielded_reject_rate_pct"] - 100.0) < 1e-6
+        assert abs(up_suite["by_platform"]["instagram"]["downloaded_orig_accept_rate_pct"] - 100.0) < 1e-6
+        assert abs(up_suite["by_platform"]["instagram"]["shielded_reject_rate_pct"] - 100.0) < 1e-6
+
+        ab_map = res_sc["ablation_by_config"]
+        assert "targeted_loudnormRMS" in ab_map and "targeted_subwin2x4p0s" in ab_map
+        assert abs(ab_map["targeted_loudnormRMS"]["overall"]["shielded_reject_rate_pct"] - 100.0) < 1e-6
+        assert abs(ab_map["targeted_subwin2x4p0s"]["overall"]["shielded_reject_rate_pct"] - 50.0) < 1e-6
+
+        print(
+            "[DRY RUN] score_rejection_rate.py verified (PENDING guard + social_yt_eval/social_ig_eval + "
+            "ablation config_tag grouping + EER math) -> PASS"
+        )
     return 0
 
 

@@ -156,3 +156,12 @@ python phase0/check_repo_hygiene.py --strict
 /content/vax_env/bin/python phase0/prep_public_speakers.py --output_dir /content/drive/MyDrive/vaxmedia_data_n10 --num_speakers 10 --min_sec 5.5 --max_sec 10.5 --merge_from_dir /content/drive/MyDrive/vaxmedia_data
 bash phase0/colab_setup_cloner2.sh && /content/cloner2_env/bin/python phase0/eval_cloner2_xtts.py --stage clone --orig_dir /content/drive/MyDrive/vaxmedia_data --shield_dir /content/drive/MyDrive/vaxmedia_outputs/social_v2 --output_dir /content/drive/MyDrive/vaxmedia_outputs/cloner2_xtts && /content/vax_env/bin/python phase0/eval_cloner2_xtts.py --stage verify --output_dir /content/drive/MyDrive/vaxmedia_outputs/cloner2_xtts
 ```
+
+---
+
+## Fair High-Fidelity F5-TTS Demo + Leak-Free Blind Pack & Master Zero-GPU Verifier (`phase0/build_clean_demo_blind.py`, `phase0/audit_phase0_final.py`)
+
+```bash
+/content/vax_env/bin/python phase0/build_clean_demo_blind.py --orig_wav /content/drive/MyDrive/vaxmedia_data_n10/pub01_real.wav --shielded_wav /content/drive/MyDrive/vaxmedia_outputs/social_targeted/pub01_real_shielded.wav --ref_text "Exact manual transcript spoken in the reference recording." --nfe_step 64 --pad_silence_sec 1.0 --max_ref_sec 10.0 --output_dir /content/drive/MyDrive/vaxmedia_outputs/clean_demo_blind
+/content/vax_env/bin/python phase0/audit_phase0_final.py --phase0_dir /content/drive/MyDrive/vaxmedia_outputs --output_dir /content/drive/MyDrive/vaxmedia_outputs/final_audit
+```
